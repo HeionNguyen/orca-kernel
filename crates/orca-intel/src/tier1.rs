@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use orca_types::{CoverageGap, ProvenanceTier};
 use serde::{Deserialize, Serialize};
@@ -16,12 +16,14 @@ pub struct Tier1Capabilities {
 /// Probes host toolchain for optional Tier 1A (`rust-analyzer scip`) and Tier 1B (`rustdoc --output-format json`).
 ///
 /// Always degrades honestly to Tier 0 (`ra_ap_syntax` + Stack Graphs) and records transparent `CoverageGap`s.
+/// Never triggers network toolchain auto-installs (`+nightly` proxy downloads) or blocks on `stdin`.
 pub fn probe_tier1_capabilities() -> Tier1Capabilities {
     let mut active_tiers = vec![ProvenanceTier::Cst, ProvenanceTier::StackGraph];
     let mut probe_gaps = Vec::new();
 
     let rust_analyzer_scip_available = Command::new("rust-analyzer")
         .arg("--version")
+        .stdin(Stdio::null())
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
@@ -35,11 +37,7 @@ pub fn probe_tier1_capabilities() -> Tier1Capabilities {
         });
     }
 
-    let rustdoc_json_available = Command::new("rustdoc")
-        .args(["+nightly", "--version"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    let rustdoc_json_available = has_installed_nightly_toolchain();
     if rustdoc_json_available {
         active_tiers.push(ProvenanceTier::Rustdoc);
     } else {
@@ -56,6 +54,20 @@ pub fn probe_tier1_capabilities() -> Tier1Capabilities {
         active_tiers,
         probe_gaps,
     }
+}
+
+fn has_installed_nightly_toolchain() -> bool {
+    Command::new("rustup")
+        .args(["toolchain", "list"])
+        .stdin(Stdio::null())
+        .output()
+        .map(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("nightly"))
+        })
+        .unwrap_or(false)
 }
 
 /// Lightweight parser for an exported SCIP JSON index (`index.scip.json`) or `rustdoc JSON` file

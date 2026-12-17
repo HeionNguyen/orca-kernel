@@ -10,7 +10,6 @@ use orca_types::{
 };
 use tokio::process::Command;
 
-use crate::build_env::find_executable_on_path;
 use crate::snapshot::TreeSnapshot;
 
 static AIRLOCK_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -59,6 +58,8 @@ pub fn detect_kernel_confinement() -> Option<ConfinementTier> {
     }
     #[cfg(target_os = "linux")]
     {
+        use crate::build_env::find_executable_on_path;
+
         if find_executable_on_path("bwrap").is_some() {
             return Some(ConfinementTier::LinuxBubblewrap);
         }
@@ -245,13 +246,28 @@ fn is_kernel_eperm_denial(stderr: &str) -> bool {
         || stderr.contains("Read-only file system")
 }
 
-fn collect_external_write_dirs(env_vars: &BTreeMap<String, String>) -> Vec<PathBuf> {
+fn collect_external_write_dirs(
+    program: &str,
+    env_vars: &BTreeMap<String, String>,
+) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    for key in ["CARGO_TARGET_DIR", "SCCACHE_DIR"] {
+    for key in ["CARGO_TARGET_DIR", "SCCACHE_DIR", "CARGO_HOME"] {
         if let Some(val) = env_vars.get(key)
             && !val.is_empty()
         {
             dirs.push(PathBuf::from(val));
+        }
+    }
+    let is_cargo = program == "cargo" || program.ends_with("/cargo");
+    if is_cargo {
+        if let Some(ch) = std::env::var_os("CARGO_HOME")
+            && !ch.is_empty()
+        {
+            dirs.push(PathBuf::from(ch));
+        } else if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            dirs.push(PathBuf::from(home).join(".cargo"));
         }
     }
     dirs
@@ -265,7 +281,7 @@ async fn spawn_confined_process(
     env_vars: &BTreeMap<String, String>,
     seq: u64,
 ) -> OrcaResult<(i32, String, String)> {
-    let extra_write_dirs = collect_external_write_dirs(env_vars);
+    let extra_write_dirs = collect_external_write_dirs(program, env_vars);
     let mut profile_to_cleanup: Option<PathBuf> = None;
 
     let mut cmd = match tier {
