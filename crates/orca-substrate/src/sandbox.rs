@@ -314,6 +314,7 @@ async fn spawn_confined_process(
 ) -> OrcaResult<(i32, String, String)> {
     let extra_write_dirs = collect_external_write_dirs(program, env_vars);
     let mut profile_to_cleanup: Option<PathBuf> = None;
+    let mut precreated_bwrap_files: Vec<PathBuf> = Vec::new();
 
     let mut cmd = match tier {
         ConfinementTier::MacOsSeatbelt => {
@@ -336,6 +337,7 @@ async fn spawn_confined_process(
                 &policy.tmp_dir.to_string_lossy(),
             ]);
             for extra in &extra_write_dirs {
+                let _ = fs::create_dir_all(extra);
                 if extra.exists() {
                     let s = extra.to_string_lossy().into_owned();
                     c.args(["--bind", &s, &s]);
@@ -348,9 +350,26 @@ async fn spawn_confined_process(
                 } else {
                     policy.slot_root.join(&norm)
                 };
+                if !full.exists()
+                    && full.parent().is_some_and(|p| p.exists())
+                    && fs::File::create(&full).is_ok()
+                {
+                    precreated_bwrap_files.push(full.clone());
+                }
                 if full.exists() {
                     let s = full.to_string_lossy().into_owned();
                     c.args(["--bind", &s, &s]);
+                }
+            }
+            for denied in &policy.denied_read_prefixes {
+                let norm = normalize_rel_path(denied)?;
+                let full = policy.slot_root.join(&norm);
+                if full.is_dir() {
+                    let s = full.to_string_lossy().into_owned();
+                    c.args(["--tmpfs", &s]);
+                } else if full.is_file() {
+                    let s = full.to_string_lossy().into_owned();
+                    c.args(["--ro-bind", "/dev/null", &s]);
                 }
             }
             if !policy.allow_network {
@@ -382,6 +401,7 @@ async fn spawn_confined_process(
         if let Some(p) = &profile_to_cleanup {
             let _ = fs::remove_file(p);
         }
+        cleanup_empty_placeholders(&precreated_bwrap_files);
         OrcaError::Io(format!("failed to spawn confined command '{program}': {e}"))
     })?;
     let pid = child.id();
@@ -434,7 +454,18 @@ async fn spawn_confined_process(
     if let Some(p) = profile_to_cleanup {
         let _ = fs::remove_file(p);
     }
+    cleanup_empty_placeholders(&precreated_bwrap_files);
     result
+}
+
+fn cleanup_empty_placeholders(paths: &[PathBuf]) {
+    for p in paths {
+        if let Ok(meta) = fs::metadata(p)
+            && meta.len() == 0
+        {
+            let _ = fs::remove_file(p);
+        }
+    }
 }
 
 async fn terminate_process_group(pid: Option<u32>, child: &mut tokio::process::Child) {
