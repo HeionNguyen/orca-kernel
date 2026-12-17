@@ -1,0 +1,12 @@
+{
+  "id": "core",
+  "display_name": "Core ABI & Integrator (@core)",
+  "role_kind": "worker",
+  "skill_slug": "platform-contract-and-docs",
+  "tier_tags": ["shared", "glue"],
+  "can_read_held_out": false,
+  "requires_human_gate": false,
+  "allowed_mcp_tools": ["lens", "edit_in_frame", "verify", "checkpoint"],
+  "cli_subcommands": ["dag", "lens", "radar", "verify-receipt"],
+  "max_push_capsule_lines": 400
+}

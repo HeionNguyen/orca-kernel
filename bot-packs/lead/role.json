@@ -1,0 +1,12 @@
+{
+  "id": "lead",
+  "display_name": "Root Orchestrator (@lead)",
+  "role_kind": "coordinator",
+  "skill_slug": "task-and-program-orchestration",
+  "tier_tags": ["orchestrator"],
+  "can_read_held_out": false,
+  "requires_human_gate": false,
+  "allowed_mcp_tools": ["lens", "verify", "admit", "checkpoint"],
+  "cli_subcommands": ["init", "dag", "index", "validate-contract", "project-capsule", "quotient-fix", "verify-chain", "scorecard"],
+  "max_push_capsule_lines": 400
+}

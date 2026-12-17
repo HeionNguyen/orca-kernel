@@ -1,0 +1,12 @@
+{
+  "id": "backend",
+  "display_name": "Backend & RT Worker (@backend)",
+  "role_kind": "worker",
+  "skill_slug": "backend-domain-workflow",
+  "tier_tags": ["backend"],
+  "can_read_held_out": false,
+  "requires_human_gate": false,
+  "allowed_mcp_tools": ["lens", "edit_in_frame", "verify", "checkpoint"],
+  "cli_subcommands": ["lens", "radar", "tier-c"],
+  "max_push_capsule_lines": 400
+}

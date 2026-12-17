@@ -1,0 +1,12 @@
+{
+  "id": "frontend",
+  "display_name": "GPUI / UI Worker (@frontend)",
+  "role_kind": "worker",
+  "skill_slug": "frontend-ui-workflow",
+  "tier_tags": ["ui"],
+  "can_read_held_out": false,
+  "requires_human_gate": false,
+  "allowed_mcp_tools": ["lens", "edit_in_frame", "verify", "checkpoint"],
+  "cli_subcommands": ["lens", "radar"],
+  "max_push_capsule_lines": 400
+}

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (zero-panic production gate)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Full workspace test suite (M0-M3 + platform CoW/Sandbox)
+        run: cargo test --workspace -- --nocapture
+
+      - name: Build single static release binary
+        run: cargo build --release --bin orca-kernel
+
+      - name: Validate native Orca Agent bot packs & workspace DAG
+        run: |
+          ./target/release/orca-kernel validate-packs --dir bot-packs
+          ./target/release/orca-kernel dag --repo .
+
+      - name: End-to-end installer smoke test
+        run: |
+          ORCA_HOME="${RUNNER_TEMP}/orca-install-ci" bash scripts/install-orca-kernel.sh
+          test -x "${RUNNER_TEMP}/orca-install-ci/bin/orca-kernel"
+          for role in lead core backend frontend audit ops; do
+            test -f "${RUNNER_TEMP}/orca-install-ci/bots/${role}/SOUL.md"
+            test -f "${RUNNER_TEMP}/orca-install-ci/bots/${role}/role.json"
+          done

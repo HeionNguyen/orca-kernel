@@ -1,0 +1,12 @@
+{
+  "id": "ops",
+  "display_name": "Kernel Ops & Governance (@ops)",
+  "role_kind": "planner",
+  "skill_slug": "workspace-lifecycle-ops",
+  "tier_tags": ["ops"],
+  "can_read_held_out": false,
+  "requires_human_gate": true,
+  "allowed_mcp_tools": ["lens", "checkpoint"],
+  "cli_subcommands": ["verify-ledger", "recover", "scorecard", "validate-packs"],
+  "max_push_capsule_lines": 400
+}
