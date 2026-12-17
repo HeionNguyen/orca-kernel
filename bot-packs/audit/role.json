@@ -7,6 +7,6 @@
   "can_read_held_out": true,
   "requires_human_gate": false,
   "allowed_mcp_tools": ["lens", "verify", "checkpoint"],
-  "cli_subcommands": ["audit-shard", "audit-reduce", "radar", "tier-c", "verify-chain"],
+  "cli_subcommands": ["audit-shard", "audit-reduce", "lens", "schema", "radar", "tier-c", "verify-chain"],
   "max_push_capsule_lines": 400
 }

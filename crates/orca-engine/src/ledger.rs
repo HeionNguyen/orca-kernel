@@ -177,6 +177,101 @@ impl KernelEngine {
         Ok(())
     }
 
+    /// Idempotently ensures `run_id` exists in `runs` without failing if already present.
+    pub fn ensure_run(&self, run_id: &str, contract_hash: &str) -> OrcaResult<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_err)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT run_id FROM runs WHERE run_id = ?1",
+                params![run_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(map_sql_err)?;
+        if existing.is_none() {
+            let now = now_epoch_ms();
+            tx.execute(
+                "INSERT INTO runs(run_id, contract_hash, status, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, 'running', ?3, ?3)",
+                params![run_id, contract_hash, now],
+            )
+            .map_err(map_sql_err)?;
+            let payload = serde_json::json!({
+                "run_id": run_id,
+                "contract_hash": contract_hash,
+            });
+            append_event_tx(
+                &tx,
+                run_id,
+                "run_created",
+                Some(&format!("run_created:{run_id}")),
+                &payload.to_string(),
+                now,
+            )?;
+        }
+        tx.commit().map_err(map_sql_err)?;
+        Ok(())
+    }
+
+    /// Appends a hash-chained event to `kernel.sqlite` for standalone CLI telemetry & audit trails.
+    pub fn append_custom_event(
+        &self,
+        run_id: &str,
+        event_type: &str,
+        idempotency_key: Option<&str>,
+        payload_json: &str,
+    ) -> OrcaResult<()> {
+        self.ensure_run(run_id, "cli-standalone")?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_err)?;
+        let now = now_epoch_ms();
+        append_event_tx(&tx, run_id, event_type, idempotency_key, payload_json, now)?;
+        tx.execute(
+            "UPDATE runs SET updated_at_ms = ?2 WHERE run_id = ?1",
+            params![run_id, now],
+        )
+        .map_err(map_sql_err)?;
+        tx.commit().map_err(map_sql_err)?;
+        Ok(())
+    }
+
+    /// Records a standalone CLI stage/task outcome durably so `scorecard` accurately counts tasks & barriers.
+    pub fn record_cli_task_outcome(
+        &self,
+        run_id: &str,
+        task_id: &str,
+        wave_index: u32,
+        passed: bool,
+        receipt_id: Option<&str>,
+        error_message: Option<&str>,
+    ) -> OrcaResult<()> {
+        self.ensure_run(run_id, "cli-standalone")?;
+        self.ensure_capacity_domain("cli", 64)?;
+        let barrier_id = format!("cli-bar:{run_id}:w{wave_index}:{task_id}");
+        if self.get_barrier(&barrier_id).is_err() {
+            let _ = self.open_wave_barrier(
+                &barrier_id,
+                run_id,
+                wave_index,
+                1,
+                BarrierPolicy::AllMustPass,
+            )?;
+        }
+        if self.get_task(task_id).is_err() {
+            self.enqueue_task(task_id, run_id, &barrier_id, "cli", 0, 1)?;
+            let now = now_epoch_ms();
+            let _ = self.dispatch_next_ready("cli", now)?;
+        }
+        let idem_key = format!("cli-settle:{run_id}:{task_id}");
+        let _ = self.record_task_settlement(task_id, &idem_key, passed, receipt_id, error_message)?;
+        Ok(())
+    }
+
     /// Registers or updates a Meta `Cap-and-Track` capacity domain.
     pub fn ensure_capacity_domain(&self, domain: &str, max_cap: u32) -> OrcaResult<()> {
         if max_cap == 0 {

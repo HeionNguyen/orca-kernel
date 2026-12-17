@@ -7,6 +7,6 @@
   "can_read_held_out": false,
   "requires_human_gate": false,
   "allowed_mcp_tools": ["lens", "verify", "admit", "checkpoint"],
-  "cli_subcommands": ["init", "dag", "index", "validate-contract", "project-capsule", "quotient-fix", "verify-chain", "scorecard"],
+  "cli_subcommands": ["init", "dag", "index", "compile-contract", "schema", "validate-contract", "project-capsule", "quotient-fix", "mint-receipt", "record-event", "verify-chain", "verify-ledger", "slot", "serve-mcp", "scorecard"],
   "max_push_capsule_lines": 400
 }

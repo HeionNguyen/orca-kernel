@@ -7,6 +7,6 @@
   "can_read_held_out": false,
   "requires_human_gate": false,
   "allowed_mcp_tools": ["lens", "edit_in_frame", "verify", "checkpoint"],
-  "cli_subcommands": ["lens", "radar"],
+  "cli_subcommands": ["lens", "radar", "mint-receipt", "record-event", "slot"],
   "max_push_capsule_lines": 400
 }

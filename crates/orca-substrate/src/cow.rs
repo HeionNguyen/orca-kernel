@@ -3,8 +3,17 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use orca_types::{OrcaError, OrcaResult, ProvisionMethod};
+use serde::{Deserialize, Serialize};
 
 use crate::snapshot::{TreeSnapshot, is_ignored_dir_name};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedSlotMeta {
+    slot_id: String,
+    provision_method: ProvisionMethod,
+    provision_ms: u64,
+    base_snapshot: TreeSnapshot,
+}
 
 /// Active persistent CoW shadow slot handle.
 ///
@@ -27,6 +36,7 @@ pub struct SlotManager {
     slots_base_dir: PathBuf,
     targets_base_dir: PathBuf,
     tmp_base_dir: PathBuf,
+    meta_base_dir: PathBuf,
 }
 
 impl SlotManager {
@@ -36,13 +46,16 @@ impl SlotManager {
         let slots_base_dir = base.join("slots");
         let targets_base_dir = base.join("targets");
         let tmp_base_dir = base.join("tmp");
+        let meta_base_dir = base.join("meta");
         fs::create_dir_all(&slots_base_dir)?;
         fs::create_dir_all(&targets_base_dir)?;
         fs::create_dir_all(&tmp_base_dir)?;
+        fs::create_dir_all(&meta_base_dir)?;
         Ok(Self {
             slots_base_dir,
             targets_base_dir,
             tmp_base_dir,
+            meta_base_dir,
         })
     }
 
@@ -74,6 +87,15 @@ impl SlotManager {
         let base_snapshot = TreeSnapshot::capture(&slot_root)?;
         let provision_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
+        let meta = PersistedSlotMeta {
+            slot_id: slot_id.to_string(),
+            provision_method,
+            provision_ms,
+            base_snapshot: base_snapshot.clone(),
+        };
+        let meta_path = self.meta_base_dir.join(format!("{slot_id}.json"));
+        fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?)?;
+
         Ok(SlotHandle {
             slot_id: slot_id.to_string(),
             slot_root,
@@ -83,6 +105,59 @@ impl SlotManager {
             provision_ms,
             base_snapshot,
         })
+    }
+
+    /// Loads an existing provisioned CoW slot handle along with its persisted `base_snapshot`.
+    pub fn load_slot(&self, slot_id: &str) -> OrcaResult<SlotHandle> {
+        validate_slot_id(slot_id)?;
+        let slot_root = self.slots_base_dir.join(slot_id);
+        if !slot_root.is_dir() {
+            return Err(OrcaError::NotFound(format!(
+                "slot '{slot_id}' does not exist at {}",
+                slot_root.display()
+            )));
+        }
+        let target_dir = self.targets_base_dir.join(slot_id);
+        let tmp_dir = self.tmp_base_dir.join(slot_id);
+        fs::create_dir_all(&target_dir)?;
+        fs::create_dir_all(&tmp_dir)?;
+
+        let meta_path = self.meta_base_dir.join(format!("{slot_id}.json"));
+        let (provision_method, provision_ms, base_snapshot) = if meta_path.is_file() {
+            let meta: PersistedSlotMeta = serde_json::from_str(&fs::read_to_string(&meta_path)?)?;
+            (meta.provision_method, meta.provision_ms, meta.base_snapshot)
+        } else {
+            (
+                ProvisionMethod::TreeCopyFallback,
+                0,
+                TreeSnapshot::capture(&slot_root)?,
+            )
+        };
+
+        Ok(SlotHandle {
+            slot_id: slot_id.to_string(),
+            slot_root,
+            target_dir,
+            tmp_dir,
+            provision_method,
+            provision_ms,
+            base_snapshot,
+        })
+    }
+
+    /// Lists all active provisioned slot IDs under this `SlotManager`.
+    pub fn list_slots(&self) -> OrcaResult<Vec<String>> {
+        let mut ids = Vec::new();
+        if self.slots_base_dir.is_dir() {
+            for entry in fs::read_dir(&self.slots_base_dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    ids.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        ids.sort();
+        Ok(ids)
     }
 
     /// Removes a slot's workspace tree while optionally retaining or removing its Cargo target cache.
@@ -95,6 +170,10 @@ impl SlotManager {
         let tmp_dir = self.tmp_base_dir.join(slot_id);
         if tmp_dir.exists() {
             fs::remove_dir_all(&tmp_dir)?;
+        }
+        let meta_path = self.meta_base_dir.join(format!("{slot_id}.json"));
+        if meta_path.is_file() {
+            let _ = fs::remove_file(&meta_path);
         }
         if remove_target_cache {
             let target_dir = self.targets_base_dir.join(slot_id);

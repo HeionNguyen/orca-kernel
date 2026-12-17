@@ -1,12 +1,11 @@
 ---
 name: platform-contract-and-docs
-description: Shared ABI Architect & Thin Integrator workflow for orca-kernel — Stage 0 compile-first interface stubs, Stage 3 <=150L entrypoint integration, OCap MCP lens/edit_in_frame, and receipt verification.
+description: Core ABI, protocol DTO, and workspace integrator workflow for orca-kernel v0.2.0 — <=400L Push Capsule, lens body|range|callers, comma/multi-path radar, thin entrypoint enforcement, and in-toto receipts.
 ---
 
-# Core ABI & Integrator Workflow (`@core` | `orca-kernel`)
+# Core ABI & Integrator Workflow (`@core` | `orca-kernel v0.2.0`)
 
 ## Standard Loop
-1. Read your single Push Capsule (`<= 400L`) once — zero full-file dumping.
-2. Pull targeted definitions or cross-crate callers via MCP `lens` (`symbol | callers ±3L | skeleton | thin_slice`).
-3. Edit strictly within `W_i` via `edit_in_frame`; resolve any instant syntax or 6-class radar hit immediately.
-4. Keep binary entrypoints `<= 150` lines (`RADAR-ENTRYPOINT-BLOAT`), run `verify`, and emit `checkpoint`.
+1. Read Push Capsule (`<= 400L`) once and inspect target definitions via `orca-kernel lens --mode symbol|body|range|callers`.
+2. Enforce strict shared-crate boundaries (`#[serde(try_from = "Raw...")]` DTO invariants, zero UI/audio deps in protocol, thin entrypoint `main.rs <= 150L`).
+3. Run `orca-kernel radar --repo . --paths <f1,f2,...>` (`0` P0/P1 findings), full workspace gates (`clippy -D warnings`, `cargo test --workspace --locked`, release check), and mint receipt / record task outcome.

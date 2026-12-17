@@ -13,7 +13,9 @@ pub use fact_store::{
 pub use rust_cst::{ParsedFileFacts, RawCallRef, RawUseBinding, parse_rust_file};
 pub use slicer::compute_thin_slice;
 pub use stack_resolver::StackGraphResolver;
-pub use stacked_store::{IndexStats, OverlayUpdateStats, StackedFactStore, read_inline_snippet};
+pub use stacked_store::{
+    IndexStats, OverlayUpdateStats, StackedFactStore, read_inline_snippet, read_line_range,
+};
 pub use tier1::{Tier1Capabilities, inspect_rustdoc_json, probe_tier1_capabilities};
 
 #[cfg(test)]

@@ -640,7 +640,7 @@ pub async fn connect_ocap_client(
     })?;
     let client_cfg = ClientConfig::new(
         ClientCapabilities::default(),
-        Implementation::new(client_name, "0.1.0"),
+        Implementation::new(client_name, env!("CARGO_PKG_VERSION")),
     );
     client_cfg
         .serve(stream)
