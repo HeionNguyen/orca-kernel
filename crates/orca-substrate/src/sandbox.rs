@@ -58,9 +58,7 @@ pub fn detect_kernel_confinement() -> Option<ConfinementTier> {
     }
     #[cfg(target_os = "linux")]
     {
-        use crate::build_env::find_executable_on_path;
-
-        if find_executable_on_path("bwrap").is_some() {
+        if linux_bwrap_is_usable() {
             return Some(ConfinementTier::LinuxBubblewrap);
         }
         if let Ok(lsm) = fs::read_to_string("/sys/kernel/security/lsm")
@@ -70,6 +68,39 @@ pub fn detect_kernel_confinement() -> Option<ConfinementTier> {
         }
     }
     None
+}
+
+#[cfg(target_os = "linux")]
+fn linux_bwrap_is_usable() -> bool {
+    use std::sync::OnceLock;
+
+    use crate::build_env::find_executable_on_path;
+
+    static BWRAP_USABLE: OnceLock<bool> = OnceLock::new();
+    *BWRAP_USABLE.get_or_init(|| {
+        let Some(bwrap) = find_executable_on_path("bwrap") else {
+            return false;
+        };
+        std::process::Command::new(bwrap)
+            .args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--unshare-net",
+                "--",
+                "true",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    })
 }
 
 /// Generates a complete macOS Seatbelt SBPL profile with unlimited write-footprint rules
@@ -298,7 +329,7 @@ async fn spawn_confined_process(
         }
         ConfinementTier::LinuxBubblewrap => {
             let mut c = Command::new("bwrap");
-            c.args(["--ro-bind", "/", "/"]);
+            c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
             c.args([
                 "--bind",
                 &policy.tmp_dir.to_string_lossy(),
