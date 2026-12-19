@@ -1,0 +1,79 @@
+# Declarative Policy-as-Data manifest for `isor-studio` (orca-kernel v0.3.0+)
+#
+# Separation of Mechanism from Policy (Lampson 1974):
+# All repo-specific topology rules, thin-entrypoint budgets, layer-inversion
+# import guards, soft context budgets, and required pack rosters live here as
+# declarative data — NEVER hardcoded inside the `orca-kernel` binary.
+#
+# Usage:
+#   cp examples/isor-studio.policy.toml <path/to/isor-studio>/.orca/policy.toml
+#   # or pass explicitly:
+#   orca-kernel --policy examples/isor-studio.policy.toml radar --repo <repo> --paths ...
+
+schema_version = 1
+project_name = "isor-studio"
+
+[topology]
+default_tier = "backend"
+default_owner = "backend"
+held_out_prefixes = ["held_out_tests"]
+
+[[topology.rules]]
+crate_patterns = ["*-ui", "*-ui-kit", "*-workspace"]
+path_patterns = ["crates/*-ui/**", "crates/*-workspace/**"]
+tier_tag = "ui"
+owner_role = "frontend"
+
+[[topology.rules]]
+crate_patterns = ["*-app"]
+path_patterns = ["crates/*-app/**"]
+tier_tag = "glue"
+owner_role = "core"
+
+[[topology.rules]]
+crate_patterns = ["*-core", "*-protocol", "*-types", "root"]
+path_patterns = ["Cargo.toml", "docs/**", "AGENTS.md"]
+tier_tag = "shared"
+owner_role = "core"
+
+[radar]
+critical_rt_paths = ["**/src/rt/**", "**/rt/**"]
+check_prod_panics = true
+check_hardcoded_secrets = true
+check_wildcard_arms = true
+
+[[radar.entrypoint_limits]]
+path_pattern = "crates/*-app/src/main.rs"
+max_lines = 150
+severity = "p1"
+reason = "thin binary glue entrypoint must stay concise with zero business/DSP logic"
+
+[[radar.forbidden_imports]]
+rule_id = "RADAR-LAYER-INVERSION"
+path_patterns = ["crates/*-ui/**", "crates/*-workspace/**"]
+forbidden_prefixes = [
+  "cpal::",
+  "midir::",
+  "clack_host::",
+  "vst3::",
+  "rusqlite::",
+  "isor_engine::",
+  "isor_session::",
+  "isor_plugin_host::",
+  "isor_plugin_bridge::",
+]
+severity = "p0"
+reason = "UI layer must communicate with backend exclusively through protocol DTOs/traits"
+
+[budgets]
+model_context_tokens = 200000
+capsule_soft_lines = 400
+audit_shard_diff_lines = 1800
+audit_shard_rendered_lines = 2000
+
+[pack_axioms]
+enforce_clark_wilson_sod = true
+enforce_oracle_secrecy = true
+required_roles = ["lead", "core", "backend", "frontend", "audit", "ops"]
+soul_advisory_lines = 40
+skill_advisory_lines = 70

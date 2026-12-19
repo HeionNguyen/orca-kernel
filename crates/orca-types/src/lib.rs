@@ -5,6 +5,7 @@ pub mod error;
 pub mod execution;
 pub mod hash;
 pub mod intel;
+pub mod policy;
 pub mod receipt;
 pub mod telemetry;
 
@@ -31,6 +32,11 @@ pub use intel::{
     EdgeKind, InlineHit, NodeClass, NodeSubkind, ProvenanceTier, PublicApiChange,
     SemanticDiffSketch, SliceLine, SymbolEdge, SymbolNode, ThinSliceResult, Visibility,
     WildcardMatchSite, WorkspaceCrateNode, WorkspaceDagSnapshot,
+};
+pub use policy::{
+    BudgetPolicy, DEFAULT_REPO_POLICY_JSON, DEFAULT_REPO_POLICY_TOML, EntrypointLimitRule,
+    ForbiddenImportRule, PackAxiomPolicy, RadarPolicy, TopologyPolicy, TopologyRule,
+    WorkspacePolicy, glob_match,
 };
 pub use receipt::{
     AdmissionVerdict, AssuranceReceipt, ConfinementTier, InTotoLink, MutationSummary,

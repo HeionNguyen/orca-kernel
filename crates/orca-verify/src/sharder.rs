@@ -4,42 +4,40 @@ use std::process::Command;
 
 use orca_intel::StackedFactStore;
 use orca_types::{
-    AuditFileDiff, AuditShard, AuditShardKind, ContractIR, MAX_AUDIT_SHARD_DIFF_LINES,
-    MAX_AUDIT_SHARD_RENDERED_LINES, OrcaError, OrcaResult, RadarFinding, SemanticDiffSketch,
-    path_is_within,
+    AuditFileDiff, AuditShard, AuditShardKind, ContractIR, OrcaError, OrcaResult, RadarFinding,
+    SemanticDiffSketch, TopologyPolicy, WorkspacePolicy, path_is_within,
 };
 
-/// Classifies `(tier_tag, owner_role)` from crate name & relative path.
-///
-/// Permanently eliminates the `v1.4.0` bug where missing `tier_tag` caused every backend/UI shard
-/// to collapse to `Owner: core`.
+/// Classifies `(tier_tag, owner_role)` using the neutral repo-agnostic default `TopologyPolicy`.
 pub fn classify_crate_tier_and_owner(crate_name: &str, rel_path: &str) -> (String, String) {
-    if crate_name.ends_with("-ui")
-        || crate_name.ends_with("-ui-kit")
-        || crate_name.ends_with("-workspace")
-        || rel_path.contains("-ui/")
-        || rel_path.contains("-workspace/")
-    {
-        return ("ui".to_string(), "frontend".to_string());
-    }
-    if crate_name.ends_with("-app") || rel_path.contains("-app/") {
-        return ("glue".to_string(), "core".to_string());
-    }
-    if crate_name.ends_with("-core")
-        || crate_name.ends_with("-protocol")
-        || crate_name.ends_with("-types")
-        || crate_name == "root"
-    {
-        return ("shared".to_string(), "core".to_string());
-    }
-    ("backend".to_string(), "backend".to_string())
+    classify_crate_tier_and_owner_with_policy(crate_name, rel_path, &TopologyPolicy::default())
 }
 
-/// Parses a real `git diff -U3 --no-color <base_ref>..<head_ref>` into per-file `-U3` hunks.
+/// Classifies `(tier_tag, owner_role)` declaratively via `TopologyPolicy` (zero hardcoded suffixes!).
+pub fn classify_crate_tier_and_owner_with_policy(
+    crate_name: &str,
+    rel_path: &str,
+    topology: &TopologyPolicy,
+) -> (String, String) {
+    topology.classify(crate_name, rel_path)
+}
+
+/// Parses a real `git diff -U3 --no-color <base_ref>..<head_ref>` into per-file `-U3` hunks
+/// using the neutral default `TopologyPolicy`.
 pub fn parse_git_diff_u3(
     repo_root: &Path,
     base_ref: &str,
     head_ref: &str,
+) -> OrcaResult<Vec<AuditFileDiff>> {
+    parse_git_diff_u3_with_policy(repo_root, base_ref, head_ref, &TopologyPolicy::default())
+}
+
+/// Parses a real `git diff -U3 --no-color <base_ref>..<head_ref>` classifying tiers via `TopologyPolicy`.
+pub fn parse_git_diff_u3_with_policy(
+    repo_root: &Path,
+    base_ref: &str,
+    head_ref: &str,
+    topology: &TopologyPolicy,
 ) -> OrcaResult<Vec<AuditFileDiff>> {
     let range = format!("{base_ref}..{head_ref}");
     let out = Command::new("git")
@@ -56,11 +54,19 @@ pub fn parse_git_diff_u3(
     }
 
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(parse_unified_diff_text(&text))
+    Ok(parse_unified_diff_text_with_policy(&text, topology))
 }
 
-/// Parses raw unified diff (`-U3`) text into structured `AuditFileDiff` entries.
+/// Parses raw unified diff (`-U3`) text into structured `AuditFileDiff` entries using neutral defaults.
 pub fn parse_unified_diff_text(diff_text: &str) -> Vec<AuditFileDiff> {
+    parse_unified_diff_text_with_policy(diff_text, &TopologyPolicy::default())
+}
+
+/// Parses raw unified diff (`-U3`) text into structured `AuditFileDiff` entries classified by `TopologyPolicy`.
+pub fn parse_unified_diff_text_with_policy(
+    diff_text: &str,
+    topology: &TopologyPolicy,
+) -> Vec<AuditFileDiff> {
     let mut files = Vec::new();
     let mut current_path: Option<String> = None;
     let mut added = 0usize;
@@ -82,7 +88,7 @@ pub fn parse_unified_diff_text(diff_text: &str) -> Vec<AuditFileDiff> {
                       hunks: &mut Vec<String>| {
         if let Some(rel) = current_path.take() {
             let crate_name = infer_crate_from_rel(&rel);
-            let (tier_tag, _owner) = classify_crate_tier_and_owner(&crate_name, &rel);
+            let (tier_tag, _owner) = topology.classify(&crate_name, &rel);
             files.push(AuditFileDiff {
                 rel_path: rel,
                 crate_name,
@@ -137,16 +143,7 @@ pub fn parse_unified_diff_text(diff_text: &str) -> Vec<AuditFileDiff> {
     files
 }
 
-/// Directed Obligation Audit Sharder (`S-VAA` Block 5 — Compositional Diff-Sketch Audit).
-///
-/// Eliminates the `28,258L` monolithic backend shard collapse of `v1.4.0`:
-/// - Never merges unrelated crates via undirected Cargo DAG connected components.
-/// - Preserves Crate-Atomic Cohesion (`src/ + tests/` kept together) while bin-packing within
-///   `(tier_tag, owner_role)` under the hard `<= 1,800L` effective diff cap (`< 2,000L` rendered).
-/// - Automatically splits any single oversized crate along clean file/hunk boundaries so NO shard
-///   ever exceeds `MAX_AUDIT_SHARD_RENDERED_LINES`.
-/// - Emits `0` duplicate `## 3B` enclosing bodies (uses `-U3` hunks + 1-line enclosing headers).
-/// - Always emits `1` dedicated Global Cross-Tier Seam Shard (`seam:global`).
+/// Directed Obligation Audit Sharder (`S-VAA` Block 5) using the neutral default policy.
 pub fn partition_directed_audit_shards(
     files: &[AuditFileDiff],
     contract: Option<&ContractIR>,
@@ -155,12 +152,50 @@ pub fn partition_directed_audit_shards(
     store: Option<&StackedFactStore>,
     max_diff_lines: usize,
 ) -> Vec<AuditShard> {
-    let diff_cap = max_diff_lines.clamp(200, MAX_AUDIT_SHARD_DIFF_LINES);
+    let mut policy = WorkspacePolicy::neutral_default();
+    if max_diff_lines > 0 {
+        policy.budgets.audit_shard_diff_lines = max_diff_lines;
+        policy.budgets.audit_shard_rendered_lines = max_diff_lines.saturating_add(180);
+    }
+    partition_directed_audit_shards_with_policy(
+        files,
+        contract,
+        diff_sketch,
+        radar_findings,
+        store,
+        &policy,
+        Some(max_diff_lines),
+    )
+}
+
+/// Policy-driven Directed Obligation Audit Sharder (`S-VAA` Block 5 — Separation of Mechanism & Policy).
+///
+/// - Classifies `(tier_tag, owner_role)` exclusively via `policy.topology`.
+/// - Derives diff & rendered line budgets exclusively from `policy.budgets` (no hardcoded ceiling!).
+/// - Preserves Crate-Atomic Cohesion (`src/ + tests/` kept together) while splitting oversized crates
+///   along clean file/hunk boundaries and emitting `0` duplicate `## 3B` bodies + `1` `seam:global`.
+#[allow(clippy::too_many_arguments)]
+pub fn partition_directed_audit_shards_with_policy(
+    files: &[AuditFileDiff],
+    contract: Option<&ContractIR>,
+    diff_sketch: Option<&SemanticDiffSketch>,
+    radar_findings: &[RadarFinding],
+    store: Option<&StackedFactStore>,
+    policy: &WorkspacePolicy,
+    max_diff_lines_override: Option<usize>,
+) -> Vec<AuditShard> {
+    let diff_cap = max_diff_lines_override
+        .unwrap_or(policy.budgets.audit_shard_diff_lines)
+        .max(200);
+    let rendered_cap = policy
+        .budgets
+        .audit_shard_rendered_lines
+        .max(diff_cap.saturating_add(180));
 
     // 1. Group files into Crate-Atomic Bundles keyed by `(tier_tag, owner_role, crate_name)`.
     let mut by_tier_crate: BTreeMap<(String, String, String), Vec<AuditFileDiff>> = BTreeMap::new();
     for f in files {
-        let (tier_tag, owner_role) = classify_crate_tier_and_owner(&f.crate_name, &f.rel_path);
+        let (tier_tag, owner_role) = policy.topology.classify(&f.crate_name, &f.rel_path);
         by_tier_crate
             .entry((tier_tag, owner_role, f.crate_name.clone()))
             .or_default()
@@ -205,16 +240,19 @@ pub fn partition_directed_audit_shards(
                 diff_sketch,
                 radar_findings,
                 store,
+                rendered_cap,
             );
             shards.push(shard);
             *current_diff_lines = 0;
         };
 
         for (krate, kfiles) in crate_bundles {
-            let bundle_lines: usize = kfiles.iter().map(AuditFileDiff::effective_changed_lines).sum();
+            let bundle_lines: usize = kfiles
+                .iter()
+                .map(AuditFileDiff::effective_changed_lines)
+                .sum();
 
             if bundle_lines <= diff_cap {
-                // Keep the entire crate (src/ + tests/) atomic!
                 if !current_files.is_empty() && current_diff_lines + bundle_lines > diff_cap {
                     flush_domain_shard(
                         &mut shards,
@@ -230,7 +268,6 @@ pub fn partition_directed_audit_shards(
                 current_files.extend(kfiles);
                 current_diff_lines += bundle_lines;
             } else {
-                // Flush open shard before splitting an oversized single crate along file/hunk boundaries.
                 flush_domain_shard(
                     &mut shards,
                     &mut shard_seq,
@@ -257,6 +294,7 @@ pub fn partition_directed_audit_shards(
                         diff_sketch,
                         radar_findings,
                         store,
+                        rendered_cap,
                     ));
                 }
             }
@@ -271,8 +309,9 @@ pub fn partition_directed_audit_shards(
         );
     }
 
-    // 3. Always emit exactly 1 Global Cross-Tier Seam Shard (`seam:global`, <= MAX_AUDIT_SHARD_RENDERED_LINES).
-    let seam_shard = render_global_seam_shard(files, contract, diff_sketch, radar_findings);
+    // 3. Always emit exactly 1 Global Cross-Tier Seam Shard (`seam:global`).
+    let seam_shard =
+        render_global_seam_shard(files, contract, diff_sketch, radar_findings, rendered_cap);
     shards.push(seam_shard);
 
     shards
@@ -361,6 +400,7 @@ fn render_domain_shard(
     diff_sketch: Option<&SemanticDiffSketch>,
     radar_findings: &[RadarFinding],
     store: Option<&StackedFactStore>,
+    rendered_cap: usize,
 ) -> AuditShard {
     let crate_set: BTreeSet<&str> = crates.iter().map(String::as_str).collect();
     let file_set: BTreeSet<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
@@ -428,8 +468,8 @@ fn render_domain_shard(
     }
     let sec2 = clamp_lines(sec2, 120);
 
-    // Section 3 (<= 1,800L): Hunk-Scoped `-U3` Diff annotated with 1-line enclosing header (NO `## 3B` dump!).
-    let sec3_budget = MAX_AUDIT_SHARD_RENDERED_LINES.saturating_sub(sec1.len() + sec2.len());
+    // Section 3 (remaining budget up to `rendered_cap`): Hunk-Scoped `-U3` Diff annotated with 1-line enclosing header (NO `## 3B` dump!).
+    let sec3_budget = rendered_cap.saturating_sub(sec1.len() + sec2.len());
     let mut sec3 = vec!["## 3. Hunk-Scoped Unified Diff (-U3, Zero Duplication)".to_string()];
     for f in &files {
         sec3.push(format!(
@@ -457,7 +497,7 @@ fn render_domain_shard(
     all_lines.extend(sec1);
     all_lines.extend(sec2);
     all_lines.extend(sec3);
-    let final_lines = clamp_lines(all_lines, MAX_AUDIT_SHARD_RENDERED_LINES);
+    let final_lines = clamp_lines(all_lines, rendered_cap);
     let total_lines = final_lines.len();
     let file_names: Vec<String> = files.into_iter().map(|f| f.rel_path).collect();
 
@@ -471,7 +511,7 @@ fn render_domain_shard(
         files: file_names,
         effective_diff_lines,
         total_lines,
-        max_lines_budget: MAX_AUDIT_SHARD_RENDERED_LINES,
+        max_lines_budget: rendered_cap,
         markdown: final_lines.join("\n"),
     }
 }
@@ -481,6 +521,7 @@ fn render_global_seam_shard(
     contract: Option<&ContractIR>,
     diff_sketch: Option<&SemanticDiffSketch>,
     radar_findings: &[RadarFinding],
+    rendered_cap: usize,
 ) -> AuditShard {
     let mut all_crates = BTreeSet::new();
     let mut all_files = Vec::new();
@@ -546,7 +587,7 @@ fn render_global_seam_shard(
         }
     }
 
-    let final_lines = clamp_lines(lines, MAX_AUDIT_SHARD_RENDERED_LINES);
+    let final_lines = clamp_lines(lines, rendered_cap);
     let total_lines = final_lines.len();
 
     AuditShard {
@@ -559,7 +600,7 @@ fn render_global_seam_shard(
         files: all_files,
         effective_diff_lines: total_lines,
         total_lines,
-        max_lines_budget: MAX_AUDIT_SHARD_RENDERED_LINES,
+        max_lines_budget: rendered_cap,
         markdown: final_lines.join("\n"),
     }
 }

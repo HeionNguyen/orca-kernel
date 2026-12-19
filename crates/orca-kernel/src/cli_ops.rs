@@ -15,8 +15,9 @@ use orca_substrate::{
 };
 use orca_types::{
     AssuranceReceipt, AuditFinding, AuditShard, AuditShardKind, CapToken, ContractIR,
-    DEFAULT_HELD_OUT_PREFIX, InTotoLink, OracleEvidence, OrcaError, OrcaResult, ProvisionMethod,
-    RoleKind, ShardVerdict, ToolName, now_epoch_ms, sha256_str,
+    DEFAULT_HELD_OUT_PREFIX, DEFAULT_REPO_POLICY_TOML, InTotoLink, OracleEvidence, OrcaError,
+    OrcaResult, ProvisionMethod, RoleKind, ShardVerdict, ToolName, WorkspacePolicy, now_epoch_ms,
+    sha256_str,
 };
 use orca_verify::mint_in_toto_link;
 use schemars::schema_for;
@@ -221,9 +222,13 @@ pub fn emit_schema(kind: &str, include_example: bool) -> OrcaResult<serde_json::
             serde_json::to_value(schema_for!(BotPackManifest))?,
             serde_json::json!({}),
         ),
+        "policy" => (
+            serde_json::to_value(schema_for!(WorkspacePolicy))?,
+            serde_json::to_value(WorkspacePolicy::rust_desktop_audio_preset("example-workspace"))?,
+        ),
         other => {
             return Err(OrcaError::Validation(format!(
-                "unknown schema kind '{other}': expected contract|verdicts|findings|receipts|assurance-receipt|role"
+                "unknown schema kind '{other}': expected contract|verdicts|findings|receipts|assurance-receipt|role|policy"
             )));
         }
     };
@@ -237,6 +242,70 @@ pub fn emit_schema(kind: &str, include_example: bool) -> OrcaResult<serde_json::
     } else {
         Ok(schema_val)
     }
+}
+
+/// Generates a declarative Policy-as-Data manifest (`.orca/policy.toml` or `.json`) for a repository.
+pub fn init_policy_cli(
+    repo: &Path,
+    preset: &str,
+    project_name: Option<&str>,
+    out: Option<&Path>,
+) -> OrcaResult<serde_json::Value> {
+    let resolved_name = project_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            repo.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty() && s != "." && s != "..")
+        })
+        .unwrap_or_else(|| "workspace".to_string());
+
+    let policy = match preset {
+        "neutral" => {
+            let mut pol = WorkspacePolicy::neutral_default();
+            pol.project_name = resolved_name;
+            pol
+        }
+        "rust-desktop-audio" => WorkspacePolicy::rust_desktop_audio_preset(resolved_name),
+        other => {
+            return Err(OrcaError::Validation(format!(
+                "unsupported policy preset '{other}': expected neutral|rust-desktop-audio"
+            )));
+        }
+    };
+
+    let target_path = out
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo.join(DEFAULT_REPO_POLICY_TOML));
+    if let Some(parent) = target_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let is_json = target_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+
+    if is_json {
+        fs::write(&target_path, serde_json::to_vec_pretty(&policy)?)?;
+    } else {
+        fs::write(&target_path, policy.to_toml_string()?)?;
+    }
+
+    Ok(serde_json::json!({
+        "out_path": target_path.display().to_string(),
+        "preset": preset,
+        "project_name": policy.project_name,
+        "format": if is_json { "json" } else { "toml" },
+        "topology_rules": policy.topology.rules.len(),
+        "entrypoint_limits": policy.radar.entrypoint_limits.len(),
+        "forbidden_imports": policy.radar.forbidden_imports.len(),
+        "required_roles": policy.pack_axioms.required_roles,
+    }))
 }
 
 /// Parses a `lens --mode range` selector such as `crates/foo/src/lib.rs:10-80`, `:10..80`, or `:10`.

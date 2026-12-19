@@ -270,8 +270,11 @@ pub const MAX_PUSH_CAPSULE_LINES: usize = 400;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingSeverity {
+    #[serde(alias = "P0")]
     P0,
+    #[serde(alias = "P1")]
     P1,
+    #[serde(alias = "P2")]
     P2,
 }
 

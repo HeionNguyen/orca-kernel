@@ -8,12 +8,12 @@ use orca_types::{
     AdmissionVerdict, AssumeGuarantee, AssuranceTier, AuditFileDiff, AuditFinding, AuditShardKind,
     ContractIR, DEFAULT_HELD_OUT_PREFIX, FindingSeverity, FrameSpec, MAX_AUDIT_SHARD_DIFF_LINES,
     MAX_AUDIT_SHARD_RENDERED_LINES, ObligationIR, OracleEvidence, OracleSpec, OrcaResult,
-    RadarClass, ShardVerdict, ShipVerdict, StageContract, sha256_str,
+    RadarClass, ShardVerdict, ShipVerdict, StageContract, WorkspacePolicy, sha256_str,
 };
 use orca_verify::{
-    mint_in_toto_link, parse_git_diff_u3, partition_directed_audit_shards,
+    mint_in_toto_link, parse_git_diff_u3_with_policy, partition_directed_audit_shards_with_policy,
     probe_advanced_oracle_tools, reduce_audit_verdicts, run_diff_scoped_mutation_test,
-    scan_source_for_radar, scan_workspace_paths_for_radar, verify_in_toto_chain,
+    scan_source_with_policy, scan_workspace_paths_with_policy, verify_in_toto_chain,
 };
 use tempfile::TempDir;
 
@@ -46,6 +46,8 @@ fn synthetic_file_diff(rel_path: &str, crate_name: &str, tier_tag: &str, changed
 
 #[test]
 fn m2_gate_1_slice10_audit_sharder_reduces_28258l_peak_below_2000l() -> OrcaResult<()> {
+    let isor_policy = WorkspacePolicy::rust_desktop_audio_preset("isor-studio");
+
     // Part A: Replay the EXACT Slice 10 multi-crate diff volume that collapsed into 28,258L in v1.4.0!
     // Backend: 6 crates totaling 15,786L; UI: 3 crates totaling 2,749L; Glue: isor-app 1,294L.
     let slice10_diffs = vec![
@@ -66,13 +68,14 @@ fn m2_gate_1_slice10_audit_sharder_reduces_28258l_peak_below_2000l() -> OrcaResu
         synthetic_file_diff("crates/isor-app/tests/clap_sandbox_e2e.rs", "isor-app", "glue", 1146),
     ];
 
-    let shards = partition_directed_audit_shards(
+    let shards = partition_directed_audit_shards_with_policy(
         &slice10_diffs,
         None,
         None,
         &[],
         None,
-        MAX_AUDIT_SHARD_DIFF_LINES,
+        &isor_policy,
+        Some(MAX_AUDIT_SHARD_DIFF_LINES),
     );
 
     let domain_shards: Vec<_> = shards
@@ -134,17 +137,19 @@ fn m2_gate_1_slice10_audit_sharder_reduces_28258l_peak_below_2000l() -> OrcaResu
     // Part B: Also run directly on a real multi-slice git diff inside `isor-studio`!
     let isor_root = Path::new(ISOR_STUDIO_PATH);
     if isor_root.join(".git").exists() {
-        let real_diffs = parse_git_diff_u3(isor_root, "b0db3bf", "3726304")?;
+        let real_diffs =
+            parse_git_diff_u3_with_policy(isor_root, "b0db3bf", "3726304", &isor_policy.topology)?;
         assert!(!real_diffs.is_empty());
         let rels: Vec<String> = real_diffs.iter().map(|d| d.rel_path.clone()).collect();
-        let radar = scan_workspace_paths_for_radar(isor_root, &rels)?;
-        let real_shards = partition_directed_audit_shards(
+        let radar = scan_workspace_paths_with_policy(isor_root, &rels, &isor_policy.radar)?;
+        let real_shards = partition_directed_audit_shards_with_policy(
             &real_diffs,
             None,
             None,
             &radar,
             None,
-            MAX_AUDIT_SHARD_DIFF_LINES,
+            &isor_policy,
+            Some(MAX_AUDIT_SHARD_DIFF_LINES),
         );
         let real_peak = real_shards.iter().map(|s| s.total_lines).max().unwrap_or(0);
         assert!(real_peak < 2000);
@@ -162,7 +167,9 @@ fn m2_gate_1_slice10_audit_sharder_reduces_28258l_peak_below_2000l() -> OrcaResu
 
 #[test]
 fn m2_gate_2_slice10_2p0_7p1_radar_reducer_and_quotient_fix_loop() -> OrcaResult<()> {
-    // 1. 0-Token Static Radar mechanically catches Slice 10 P0-1, P0-2, P1-5, and P0 security/layer faults!
+    let isor_policy = WorkspacePolicy::rust_desktop_audio_preset("isor-studio");
+
+    // 1. 0-Token Static Radar mechanically catches Slice 10 P0-1, P0-2, P1-5, and P0 security/layer faults via Policy-as-Data!
     let p0_1_src = r#"
 pub fn process_block(&self) {
     let prev = self.in_use.fetch_add(1, Ordering::AcqRel);
@@ -170,7 +177,11 @@ pub fn process_block(&self) {
     let _ = (prev, shm);
 }
 "#;
-    let r1 = scan_source_for_radar("crates/isor-plugin-host/src/rt/slot.rs", p0_1_src);
+    let r1 = scan_source_with_policy(
+        "crates/isor-plugin-host/src/rt/slot.rs",
+        p0_1_src,
+        &isor_policy.radar,
+    );
     assert!(r1.iter().any(|h| h.rule_id == "RADAR-RT-FETCH-ADD-CLAIM"));
     assert!(r1.iter().any(|h| h.rule_id == "RADAR-SHM-ALIAS"));
 
@@ -179,18 +190,30 @@ pub fn detach_worker_reference_locked(&mut self) {
     unsafe { std::ptr::write_bytes(self.shm_header, 0, 1); }
 }
 "#;
-    let r2 = scan_source_for_radar("crates/isor-plugin-host/src/host.rs", p0_2_src);
+    let r2 = scan_source_with_policy(
+        "crates/isor-plugin-host/src/host.rs",
+        p0_2_src,
+        &isor_policy.radar,
+    );
     assert!(r2.iter().any(|h| h.rule_id == "RADAR-UNSAFE-ZERO"));
 
     let mut bloated_main = String::new();
     for i in 0..170 {
         bloated_main.push_str(&format!("// line {i}\n"));
     }
-    let r_main = scan_source_for_radar("crates/isor-app/src/main.rs", &bloated_main);
+    let r_main = scan_source_with_policy(
+        "crates/isor-app/src/main.rs",
+        &bloated_main,
+        &isor_policy.radar,
+    );
     assert!(r_main.iter().any(|h| h.rule_id == "RADAR-ENTRYPOINT-BLOAT"));
 
     let bad_ui = "use isor_engine::AudioEngine;\npub fn leaked() {}\n";
-    let r_ui = scan_source_for_radar("crates/isor-mixer-ui/src/rack.rs", bad_ui);
+    let r_ui = scan_source_with_policy(
+        "crates/isor-mixer-ui/src/rack.rs",
+        bad_ui,
+        &isor_policy.radar,
+    );
     assert!(r_ui.iter().any(|h| h.class == RadarClass::ScopeOrBoundaryBreach));
 
     // 2. Feed all 2 P0 + 7 P1 Slice 10 findings (PLUS cross-shard duplicates!) into Deterministic Reducer.

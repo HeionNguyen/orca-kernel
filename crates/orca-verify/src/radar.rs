@@ -1,47 +1,90 @@
 use std::fs;
 use std::path::Path;
 
-use orca_types::{FindingSeverity, OrcaResult, RadarClass, RadarFinding};
+use orca_types::{FindingSeverity, OrcaResult, RadarClass, RadarFinding, RadarPolicy, glob_match};
 
-/// Maximum line count allowed for thin application entrypoint `*-app/src/main.rs`.
-const MAX_APP_ENTRYPOINT_LINES: usize = 150;
-
-/// Scans a single Rust source file with the 6-Class 0-Token Static Radar (`S-VAA` Tier A).
-///
-/// Deterministically skips `#[cfg(test)]` blocks and `tests/` files for production-only panic/RT rules,
-/// while enforcing secret scanning across all files.
+/// Scans a single Rust source file with the 0-Token Static Radar using the repo-agnostic neutral policy.
 pub fn scan_source_for_radar(rel_path: &str, source: &str) -> Vec<RadarFinding> {
+    scan_source_with_policy(rel_path, source, &RadarPolicy::default())
+}
+
+/// Scans a single Rust source file with the 0-Token Static Radar parameterized by declarative `RadarPolicy`.
+///
+/// Separation of Mechanism from Policy (Lampson 1974):
+/// - Generic safety mechanisms (prod panics, unsafe RT/SHM patterns, secret markers, wildcard arms)
+///   are evaluated when enabled in `policy`.
+/// - Repo-specific architectural invariants (`entrypoint_limits`, `forbidden_imports`, `critical_rt_paths`)
+///   come exclusively from `policy` (loaded from `.orca/policy.toml`) — zero project hardcoding in the kernel.
+pub fn scan_source_with_policy(
+    rel_path: &str,
+    source: &str,
+    policy: &RadarPolicy,
+) -> Vec<RadarFinding> {
     let mut findings = Vec::new();
     let is_test_file = rel_path.contains("/tests/")
         || rel_path.starts_with("tests/")
         || rel_path.ends_with("_test.rs");
-    let is_rt_file = rel_path.contains("/src/rt/") || rel_path.contains("/rt/");
-    let is_ui_file = rel_path.contains("-ui/") || rel_path.contains("-workspace/");
-    let is_app_main = rel_path.ends_with("-app/src/main.rs");
+    let is_rt_file = policy
+        .critical_rt_paths
+        .iter()
+        .any(|pat| glob_match(pat, rel_path));
 
     let lines: Vec<&str> = source.lines().collect();
 
-    // Class 6A: Thin binary glue entrypoint invariant (`main.rs <= 150 lines`).
-    if is_app_main && lines.len() > MAX_APP_ENTRYPOINT_LINES {
-        findings.push(RadarFinding {
-            rule_id: "RADAR-ENTRYPOINT-BLOAT".to_string(),
-            class: RadarClass::ScopeOrBoundaryBreach,
-            severity: FindingSeverity::P1,
-            rel_path: rel_path.to_string(),
-            line: u32::try_from(lines.len()).unwrap_or(u32::MAX),
-            enclosing: Some("main.rs".to_string()),
-            snippet: format!("line_count = {} (limit = {MAX_APP_ENTRYPOINT_LINES})", lines.len()),
-            message: format!(
-                "thin binary glue entrypoint exceeds {MAX_APP_ENTRYPOINT_LINES}-line architectural limit ({} lines)",
-                lines.len()
-            ),
-        });
+    // Policy-driven entrypoint / file line limits (replaces hardcoded 150L constant).
+    for limit_rule in &policy.entrypoint_limits {
+        if glob_match(&limit_rule.path_pattern, rel_path) && lines.len() > limit_rule.max_lines {
+            let reason = if limit_rule.reason.trim().is_empty() {
+                format!(
+                    "entrypoint exceeds policy limit ({} > {} lines)",
+                    lines.len(),
+                    limit_rule.max_lines
+                )
+            } else {
+                format!(
+                    "{} ({} > {} lines)",
+                    limit_rule.reason,
+                    lines.len(),
+                    limit_rule.max_lines
+                )
+            };
+            findings.push(RadarFinding {
+                rule_id: "RADAR-ENTRYPOINT-BLOAT".to_string(),
+                class: RadarClass::ScopeOrBoundaryBreach,
+                severity: limit_rule.severity,
+                rel_path: rel_path.to_string(),
+                line: u32::try_from(lines.len()).unwrap_or(u32::MAX),
+                enclosing: Some(
+                    Path::new(rel_path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| rel_path.to_string()),
+                ),
+                snippet: format!(
+                    "line_count = {} (policy limit = {})",
+                    lines.len(),
+                    limit_rule.max_lines
+                ),
+                message: reason,
+            });
+        }
     }
 
     // Track `#[cfg(test)]` module depth so unit tests inside `src/*.rs` do not trigger false positives.
     let mut in_cfg_test = false;
     let mut pending_cfg_test = false;
     let mut cfg_test_brace_depth: i32 = 0;
+
+    // Pre-filter forbidden import rules that match this file path.
+    let active_import_rules: Vec<_> = policy
+        .forbidden_imports
+        .iter()
+        .filter(|rule| {
+            rule.path_patterns
+                .iter()
+                .any(|pat| glob_match(pat, rel_path))
+        })
+        .collect();
 
     for (idx, raw_line) in lines.iter().enumerate() {
         let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
@@ -73,7 +116,9 @@ pub fn scan_source_for_radar(rel_path: &str, source: &str) -> Vec<RadarFinding> 
         }
 
         // Class 4: Secret leak detection (applies to ALL files, including tests).
-        if let Some(marker) = detect_secret_marker(trimmed) {
+        if policy.check_hardcoded_secrets
+            && let Some(marker) = detect_secret_marker(trimmed)
+        {
             findings.push(RadarFinding {
                 rule_id: "RADAR-SECRET-LEAK".to_string(),
                 class: RadarClass::SecretLeak,
@@ -91,25 +136,29 @@ pub fn scan_source_for_radar(rel_path: &str, source: &str) -> Vec<RadarFinding> 
         }
 
         // Class 1: Zero panics in production Rust code.
-        for (pat, label) in [
-            (".unwrap()", ".unwrap()"),
-            (".expect(", ".expect(...)"),
-            ("panic!(", "panic!(...)"),
-            ("todo!(", "todo!(...)"),
-            ("unimplemented!(", "unimplemented!(...)"),
-            ("dbg!(", "dbg!(...)"),
-        ] {
-            if code_only.contains(pat) {
-                findings.push(RadarFinding {
-                    rule_id: "RADAR-PROD-PANIC".to_string(),
-                    class: RadarClass::PanicInProd,
-                    severity: FindingSeverity::P0,
-                    rel_path: rel_path.to_string(),
-                    line: line_no,
-                    enclosing: None,
-                    snippet: trimmed.to_string(),
-                    message: format!("forbidden panic primitive `{label}` in non-test production code"),
-                });
+        if policy.check_prod_panics {
+            for (pat, label) in [
+                (".unwrap()", ".unwrap()"),
+                (".expect(", ".expect(...)"),
+                ("panic!(", "panic!(...)"),
+                ("todo!(", "todo!(...)"),
+                ("unimplemented!(", "unimplemented!(...)"),
+                ("dbg!(", "dbg!(...)"),
+            ] {
+                if code_only.contains(pat) {
+                    findings.push(RadarFinding {
+                        rule_id: "RADAR-PROD-PANIC".to_string(),
+                        class: RadarClass::PanicInProd,
+                        severity: FindingSeverity::P0,
+                        rel_path: rel_path.to_string(),
+                        line: line_no,
+                        enclosing: None,
+                        snippet: trimmed.to_string(),
+                        message: format!(
+                            "forbidden panic primitive `{label}` in non-test production code"
+                        ),
+                    });
+                }
             }
         }
 
@@ -159,15 +208,15 @@ pub fn scan_source_for_radar(rel_path: &str, source: &str) -> Vec<RadarFinding> 
             });
         }
 
-        // Class 3: Hard Real-Time Audio / Blocking primitives in `src/rt/**`.
+        // Class 3: Hard Real-Time / Blocking primitives in policy-declared `critical_rt_paths`.
         if is_rt_file {
             for (pat, msg) in [
-                ("Mutex::", "blocking Mutex in real-time audio path"),
-                ("RwLock::", "blocking RwLock in real-time audio path"),
-                ("thread::sleep", "thread::sleep in real-time audio path"),
-                ("Box::new(", "heap allocation `Box::new` in real-time audio path"),
-                ("Vec::push(", "heap growth `Vec::push` in real-time audio path"),
-                ("println!(", "stdout syscall `println!` in real-time audio path"),
+                ("Mutex::", "blocking Mutex in real-time critical path"),
+                ("RwLock::", "blocking RwLock in real-time critical path"),
+                ("thread::sleep", "thread::sleep in real-time critical path"),
+                ("Box::new(", "heap allocation `Box::new` in real-time critical path"),
+                ("Vec::push(", "heap growth `Vec::push` in real-time critical path"),
+                ("println!(", "stdout syscall `println!` in real-time critical path"),
             ] {
                 if code_only.contains(pat) {
                     findings.push(RadarFinding {
@@ -185,7 +234,9 @@ pub fn scan_source_for_radar(rel_path: &str, source: &str) -> Vec<RadarFinding> 
         }
 
         // Class 5: Wildcard match arm omission (`_ =>`).
-        if code_only.starts_with("_ =>") || code_only.contains(" _ =>") {
+        if policy.check_wildcard_arms
+            && (code_only.starts_with("_ =>") || code_only.contains(" _ =>"))
+        {
             findings.push(RadarFinding {
                 rule_id: "RADAR-WILDCARD-ARM".to_string(),
                 class: RadarClass::WildcardOmission,
@@ -198,31 +249,27 @@ pub fn scan_source_for_radar(rel_path: &str, source: &str) -> Vec<RadarFinding> 
             });
         }
 
-        // Class 6B: Strict UI -> Backend layer inversion check.
-        if is_ui_file && code_only.starts_with("use ") {
-            for forbidden in [
-                "cpal::",
-                "midir::",
-                "clack_host::",
-                "rusqlite::",
-                "isor_engine::",
-                "isor_session::",
-                "isor_plugin_host::",
-                "isor_plugin_bridge::",
-            ] {
-                if code_only.contains(forbidden) {
-                    findings.push(RadarFinding {
-                        rule_id: "RADAR-LAYER-INVERSION".to_string(),
-                        class: RadarClass::ScopeOrBoundaryBreach,
-                        severity: FindingSeverity::P0,
-                        rel_path: rel_path.to_string(),
-                        line: line_no,
-                        enclosing: None,
-                        snippet: trimmed.to_string(),
-                        message: format!(
-                            "UI crate directly imports forbidden backend/FFI crate `{forbidden}`"
-                        ),
-                    });
+        // Class 6B: Policy-driven architectural import-boundary checks (zero hardcoded crate names!).
+        if !active_import_rules.is_empty() && code_only.starts_with("use ") {
+            for rule in &active_import_rules {
+                for forbidden in &rule.forbidden_prefixes {
+                    if code_only.contains(forbidden.as_str()) {
+                        let msg = if rule.reason.trim().is_empty() {
+                            format!("import `{forbidden}` violates workspace boundary policy")
+                        } else {
+                            format!("import `{forbidden}` violates policy: {}", rule.reason)
+                        };
+                        findings.push(RadarFinding {
+                            rule_id: rule.rule_id.clone(),
+                            class: RadarClass::ScopeOrBoundaryBreach,
+                            severity: rule.severity,
+                            rel_path: rel_path.to_string(),
+                            line: line_no,
+                            enclosing: None,
+                            snippet: trimmed.to_string(),
+                            message: msg,
+                        });
+                    }
                 }
             }
         }
@@ -231,10 +278,19 @@ pub fn scan_source_for_radar(rel_path: &str, source: &str) -> Vec<RadarFinding> 
     findings
 }
 
-/// Scans a list of workspace-relative `.rs` files under `repo_root` with the 6-Class Static Radar.
+/// Scans a list of workspace-relative `.rs` files under `repo_root` using the neutral default policy.
 pub fn scan_workspace_paths_for_radar(
     repo_root: &Path,
     rel_paths: &[String],
+) -> OrcaResult<Vec<RadarFinding>> {
+    scan_workspace_paths_with_policy(repo_root, rel_paths, &RadarPolicy::default())
+}
+
+/// Scans a list of workspace-relative `.rs` files under `repo_root` with a declarative `RadarPolicy`.
+pub fn scan_workspace_paths_with_policy(
+    repo_root: &Path,
+    rel_paths: &[String],
+    policy: &RadarPolicy,
 ) -> OrcaResult<Vec<RadarFinding>> {
     let mut all = Vec::new();
     for rel in rel_paths {
@@ -246,7 +302,7 @@ pub fn scan_workspace_paths_for_radar(
             continue;
         }
         let src = fs::read_to_string(&abs)?;
-        all.extend(scan_source_for_radar(rel, &src));
+        all.extend(scan_source_with_policy(rel, &src, policy));
     }
     Ok(all)
 }

@@ -7,6 +7,6 @@
   "can_read_held_out": false,
   "requires_human_gate": true,
   "allowed_mcp_tools": ["lens", "checkpoint"],
-  "cli_subcommands": ["verify-ledger", "recover", "scorecard", "validate-packs", "slot", "schema"],
+  "cli_subcommands": ["init-policy", "verify-ledger", "recover", "scorecard", "validate-packs", "slot", "schema"],
   "max_push_capsule_lines": 400
 }

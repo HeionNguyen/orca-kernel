@@ -1,19 +1,16 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use orca_types::{OrcaError, OrcaResult, RoleKind, ToolName};
+use orca_types::{OrcaError, OrcaResult, PackAxiomPolicy, RoleKind, ToolName};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Canonical 6-bot roster for the `orca-nextgen` native Orca Agent architecture.
-pub const CANONICAL_BOT_PACKS: &[&str] = &["lead", "core", "backend", "frontend", "audit", "ops"];
+/// Default soft advisory line target for `SKILL.md` (emits advisory telemetry, never hard-blocks).
+pub const DEFAULT_SKILL_ADVISORY_LINES: usize = 70;
 
-/// Maximum allowed line length for a minimalist next-gen `SKILL.md` (95% of law lives in the Rust kernel!).
-pub const MAX_SKILL_LINES: usize = 70;
-
-/// Maximum allowed line length for a concise native Orca Agent `SOUL.md`.
-pub const MAX_SOUL_LINES: usize = 40;
+/// Default soft advisory line target for `SOUL.md` (emits advisory telemetry, never hard-blocks).
+pub const DEFAULT_SOUL_ADVISORY_LINES: usize = 40;
 
 /// Typed manifest (`role.json`) for one native Orca Agent bot pack (`~/.orca/bots/<id>/role.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -31,7 +28,7 @@ pub struct BotPackManifest {
     pub max_push_capsule_lines: usize,
 }
 
-/// Summary report emitted by `validate_bot_packs`.
+/// Summary report emitted by `validate_bot_packs` / `validate_bot_packs_with_policy`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BotPackValidationReport {
     pub packs_dir: String,
@@ -39,6 +36,8 @@ pub struct BotPackValidationReport {
     pub total_packs: usize,
     pub max_soul_lines_observed: usize,
     pub max_skill_lines_observed: usize,
+    /// Non-blocking soft-budget telemetry advisories (e.g. `SOUL.md` / `SKILL.md` above advisory target).
+    pub advisories: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -52,17 +51,33 @@ pub struct BotPackSummary {
     pub cli_subcommand_count: usize,
 }
 
-/// Exhaustively validates all 6 native Orca Agent bot packs (`SOUL.md` + `role.json` + `skills/<skill_slug>/SKILL.md`):
-/// 1. Presence of all 6 canonical packs (`lead`, `core`, `backend`, `frontend`, `audit`, `ops`).
-/// 2. Concise native `SOUL.md` (`1..=40` lines).
-/// 3. Typed `role.json` with valid `skill_slug`, least-privilege OCap invariants (`lead`/`audit`/`ops`
-///    CANNOT hold `EditInFrame`; `Worker` CANNOT hold `Admit` or `can_read_held_out = true`).
-/// 4. Native Orca skill path `skills/<skill_slug>/SKILL.md` with valid YAML frontmatter
-///    (`name: <skill_slug>` matching directory slug + non-empty `description:`) and `<= 70` lines.
-/// 5. 100% of declared `cli_subcommands` exist in `live_cli_subcommands` (0 drift!).
+/// Validates all dynamically discovered native Orca Agent bot packs in `packs_dir` using
+/// the neutral repo-agnostic `PackAxiomPolicy::default()` (ZERO hardcoded bot names!).
 pub fn validate_bot_packs(
     packs_dir: &Path,
     live_cli_subcommands: &BTreeSet<String>,
+) -> OrcaResult<BotPackValidationReport> {
+    validate_bot_packs_with_policy(packs_dir, live_cli_subcommands, &PackAxiomPolicy::default())
+}
+
+/// Exhaustively validates all discovered native Orca Agent bot packs (`SOUL.md` + `role.json` +
+/// `skills/<skill_slug>/SKILL.md`) against formal Computer Science & OCap structural axioms:
+/// 1. Dynamic directory discovery (works for 2-bot, 3-bot, 6-bot, or N-bot custom topologies).
+///    If `axioms.required_roles` is non-empty, verifies every required role ID is present.
+/// 2. Non-empty native `SOUL.md` (`>= 1` line) and native `skills/<skill_slug>/SKILL.md` with valid
+///    YAML frontmatter (`name: <skill_slug>` + non-empty `description:`), rejecting legacy flat `SKILL.md`.
+/// 3. Formal OCap structural axioms (ZERO hardcoded bot-name branches!):
+///    - Non-mutating `RoleKind` (`Coordinator | Auditor | Planner`) MUST NOT hold `EditInFrame`.
+///    - Clark-Wilson Separation of Duties (`enforce_clark_wilson_sod`):
+///      `Roles(EditInFrame) ∩ Roles(Admit) = ∅`.
+///    - Oracle Secrecy (`enforce_oracle_secrecy`):
+///      `Roles(EditInFrame) ∩ Roles(can_read_held_out) = ∅`.
+/// 4. 100% of declared `cli_subcommands` exist in `live_cli_subcommands` (0 ghost commands).
+/// 5. Soft advisory telemetry for `SOUL.md` / `SKILL.md` line counts (non-blocking).
+pub fn validate_bot_packs_with_policy(
+    packs_dir: &Path,
+    live_cli_subcommands: &BTreeSet<String>,
+    axioms: &PackAxiomPolicy,
 ) -> OrcaResult<BotPackValidationReport> {
     if !packs_dir.is_dir() {
         return Err(OrcaError::NotFound(format!(
@@ -71,22 +86,60 @@ pub fn validate_bot_packs(
         )));
     }
 
-    let mut validated_packs = Vec::with_capacity(CANONICAL_BOT_PACKS.len());
+    let mut discovered: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for entry in fs::read_dir(packs_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name_os) = path.file_name() else {
+            continue;
+        };
+        let pack_id = name_os.to_string_lossy().to_string();
+        if pack_id.starts_with('.') {
+            continue;
+        }
+        let has_role = path.join("role.json").is_file();
+        let has_soul = path.join("SOUL.md").is_file();
+        let has_skills = path.join("skills").is_dir();
+        if !has_role && (has_soul || has_skills) {
+            return Err(OrcaError::NotFound(format!(
+                "missing role.json for bot pack '{pack_id}': {}",
+                path.join("role.json").display()
+            )));
+        }
+        if has_role {
+            discovered.insert(pack_id, path);
+        }
+    }
+
+    if discovered.is_empty() {
+        return Err(OrcaError::NotFound(format!(
+            "no bot packs (subdirectories containing role.json) found in {}",
+            packs_dir.display()
+        )));
+    }
+
+    for req_role in &axioms.required_roles {
+        if !discovered.contains_key(req_role) {
+            return Err(OrcaError::NotFound(format!(
+                "required bot pack '{req_role}' (from policy pack_axioms.required_roles) is missing in {}",
+                packs_dir.display()
+            )));
+        }
+    }
+
+    let mut validated_packs = Vec::with_capacity(discovered.len());
+    let mut advisories = Vec::new();
     let mut max_soul_lines_observed = 0usize;
     let mut max_skill_lines_observed = 0usize;
 
-    for &pack_id in CANONICAL_BOT_PACKS {
-        let dir = packs_dir.join(pack_id);
+    for (pack_id, dir) in &discovered {
         let role_path = dir.join("role.json");
         let soul_path = dir.join("SOUL.md");
         let legacy_flat_skill = dir.join("SKILL.md");
 
-        if !role_path.is_file() {
-            return Err(OrcaError::NotFound(format!(
-                "missing role.json for bot pack '{pack_id}': {}",
-                role_path.display()
-            )));
-        }
         if !soul_path.is_file() {
             return Err(OrcaError::NotFound(format!(
                 "missing native Orca SOUL.md for bot pack '{pack_id}': {}",
@@ -100,7 +153,7 @@ pub fn validate_bot_packs(
         }
 
         let manifest: BotPackManifest = serde_json::from_str(&fs::read_to_string(&role_path)?)?;
-        if manifest.id != pack_id {
+        if manifest.id != *pack_id {
             return Err(OrcaError::Validation(format!(
                 "bot pack '{pack_id}' role.json has mismatched id '{}'",
                 manifest.id
@@ -119,36 +172,47 @@ pub fn validate_bot_packs(
             )));
         }
 
-        // Enforce strict OCap least-privilege invariants!
-        let is_read_only_role = matches!(pack_id, "lead" | "audit" | "ops")
-            || matches!(manifest.role_kind, RoleKind::Auditor | RoleKind::Planner);
-        if is_read_only_role && manifest.allowed_mcp_tools.contains(&ToolName::EditInFrame) {
+        // Formal OCap & Information-Flow Axioms (100% structural — ZERO name-based special cases!):
+        let has_edit = manifest.allowed_mcp_tools.contains(&ToolName::EditInFrame);
+        let has_admit = manifest.allowed_mcp_tools.contains(&ToolName::Admit);
+
+        // Axiom 1: Non-mutating RoleKinds (Coordinator, Auditor, Planner) MUST NOT hold EditInFrame.
+        if matches!(
+            manifest.role_kind,
+            RoleKind::Coordinator | RoleKind::Auditor | RoleKind::Planner
+        ) && has_edit
+        {
             return Err(OrcaError::CapabilityViolation(format!(
-                "bot pack '{pack_id}' is non-mutating and MUST NOT possess EditInFrame"
+                "bot pack '{pack_id}' ({:?}) is a non-mutating role_kind and MUST NOT possess EditInFrame",
+                manifest.role_kind
             )));
         }
-        if manifest.role_kind == RoleKind::Worker {
-            if manifest.allowed_mcp_tools.contains(&ToolName::Admit) {
-                return Err(OrcaError::CapabilityViolation(format!(
-                    "worker bot pack '{pack_id}' MUST NOT possess Admit capability"
-                )));
-            }
-            if manifest.can_read_held_out {
-                return Err(OrcaError::CapabilityViolation(format!(
-                    "worker bot pack '{pack_id}' MUST NOT have read access to held_out_tests"
-                )));
-            }
+
+        // Axiom 2 (Clark-Wilson Separation of Duties): Roles(EditInFrame) ∩ Roles(Admit) = ∅.
+        if axioms.enforce_clark_wilson_sod && has_edit && has_admit {
+            return Err(OrcaError::CapabilityViolation(format!(
+                "Clark-Wilson SoD violation in bot pack '{pack_id}': a role MUST NOT possess both EditInFrame and Admit"
+            )));
         }
-        if pack_id == "ops" && !manifest.requires_human_gate {
-            return Err(OrcaError::CapabilityViolation(
-                "ops bot pack MUST require Human Gate for destructive maintenance".to_string(),
-            ));
+        if axioms.enforce_clark_wilson_sod
+            && manifest.role_kind == RoleKind::Worker
+            && has_admit
+        {
+            return Err(OrcaError::CapabilityViolation(format!(
+                "Clark-Wilson SoD violation in worker bot pack '{pack_id}': Worker MUST NOT possess Admit capability"
+            )));
         }
-        if manifest.max_push_capsule_lines > orca_types::MAX_PUSH_CAPSULE_LINES {
+
+        // Axiom 3 (Oracle Secrecy / Bell-LaPadula): Roles(EditInFrame) ∩ Roles(ReadHeldOut) = ∅.
+        if axioms.enforce_oracle_secrecy && (has_edit || manifest.role_kind == RoleKind::Worker) && manifest.can_read_held_out {
+            return Err(OrcaError::CapabilityViolation(format!(
+                "Oracle Secrecy violation in bot pack '{pack_id}': a mutating/worker role MUST NOT have read access to held_out_tests"
+            )));
+        }
+
+        if manifest.max_push_capsule_lines == 0 {
             return Err(OrcaError::Validation(format!(
-                "bot pack '{pack_id}' max_push_capsule_lines ({}) exceeds hard ceiling ({})",
-                manifest.max_push_capsule_lines,
-                orca_types::MAX_PUSH_CAPSULE_LINES
+                "bot pack '{pack_id}' max_push_capsule_lines must be > 0"
             )));
         }
 
@@ -163,20 +227,32 @@ pub fn validate_bot_packs(
 
         let soul_text = fs::read_to_string(&soul_path)?;
         let soul_lines = soul_text.lines().count();
-        if soul_lines == 0 || soul_lines > MAX_SOUL_LINES {
+        if soul_lines == 0 {
             return Err(OrcaError::Validation(format!(
-                "bot pack '{pack_id}' SOUL.md must be 1..={MAX_SOUL_LINES} lines (got {soul_lines})"
+                "bot pack '{pack_id}' SOUL.md must be non-empty"
             )));
+        }
+        if axioms.soul_advisory_lines > 0 && soul_lines > axioms.soul_advisory_lines {
+            advisories.push(format!(
+                "bot pack '{pack_id}' SOUL.md has {soul_lines} lines (soft advisory target: <= {})",
+                axioms.soul_advisory_lines
+            ));
         }
         max_soul_lines_observed = max_soul_lines_observed.max(soul_lines);
 
         let skill_text = fs::read_to_string(&skill_path)?;
         validate_skill_frontmatter(&skill_text, &manifest.skill_slug, pack_id)?;
         let skill_lines = skill_text.lines().count();
-        if skill_lines == 0 || skill_lines > MAX_SKILL_LINES {
+        if skill_lines == 0 {
             return Err(OrcaError::Validation(format!(
-                "bot pack '{pack_id}' SKILL.md must be 1..={MAX_SKILL_LINES} lines (got {skill_lines})"
+                "bot pack '{pack_id}' SKILL.md must be non-empty"
             )));
+        }
+        if axioms.skill_advisory_lines > 0 && skill_lines > axioms.skill_advisory_lines {
+            advisories.push(format!(
+                "bot pack '{pack_id}' SKILL.md has {skill_lines} lines (soft advisory target: <= {})",
+                axioms.skill_advisory_lines
+            ));
         }
         max_skill_lines_observed = max_skill_lines_observed.max(skill_lines);
 
@@ -197,6 +273,7 @@ pub fn validate_bot_packs(
         validated_packs,
         max_soul_lines_observed,
         max_skill_lines_observed,
+        advisories,
     })
 }
 

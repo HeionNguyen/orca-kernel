@@ -7,9 +7,9 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use cli_ops::{
-    CliTelemetry, emit_schema, mint_receipt_cli, parse_range_query, record_event_cli,
-    run_serve_mcp, slot_cleanup, slot_commit, slot_exec, slot_list, slot_provision,
-    write_audit_shard_dir,
+    CliTelemetry, emit_schema, init_policy_cli, mint_receipt_cli, parse_range_query,
+    record_event_cli, run_serve_mcp, slot_cleanup, slot_commit, slot_exec, slot_list,
+    slot_provision, write_audit_shard_dir,
 };
 use orca_contract::{
     compile_contract_from_dag, compile_quotient_fix_contract, project_push_capsule,
@@ -19,18 +19,17 @@ use orca_engine::KernelEngine;
 use orca_intel::{
     StackedFactStore, WorkspaceDag, compute_thin_slice, read_inline_snippet, read_line_range,
 };
-use orca_kernel::botpacks::validate_bot_packs;
+use orca_kernel::botpacks::validate_bot_packs_with_policy;
 use orca_kernel::otel::compute_scorecard;
 use orca_substrate::{SandboxMode, SlotManager, TreeSnapshot};
 use orca_types::{
-    AdmissionVerdict, AssuranceReceipt, AuditFinding, ContractIR, InTotoLink,
-    MAX_AUDIT_SHARD_DIFF_LINES, MAX_PUSH_CAPSULE_LINES, OrcaError, OrcaResult, ShardVerdict,
-    ShipVerdict, now_epoch_ms,
+    AdmissionVerdict, AssuranceReceipt, AuditFinding, ContractIR, InTotoLink, OrcaError,
+    OrcaResult, ShardVerdict, ShipVerdict, WorkspacePolicy, now_epoch_ms,
 };
 use orca_verify::{
-    FormalTargetSpec, FormalToolKind, FormalVerificationStatus, parse_git_diff_u3,
-    partition_directed_audit_shards, reduce_audit_verdicts, run_selective_tier_c,
-    scan_workspace_paths_for_radar, verify_assurance_receipt, verify_in_toto_chain,
+    FormalTargetSpec, FormalToolKind, FormalVerificationStatus, parse_git_diff_u3_with_policy,
+    partition_directed_audit_shards_with_policy, reduce_audit_verdicts, run_selective_tier_c,
+    scan_workspace_paths_with_policy, verify_assurance_receipt, verify_in_toto_chain,
 };
 
 const DEFAULT_LEDGER_PATH: &str = ".orca-nextgen-state/kernel.sqlite";
@@ -50,6 +49,10 @@ struct Cli {
     /// structured tool/capsule/tier-c spans automatically for `scorecard`.
     #[arg(long, global = true, env = "ORCA_KERNEL_TRACE")]
     trace: Option<PathBuf>,
+    /// Declarative Policy-as-Data manifest (`.orca/policy.toml` or `.json`). When omitted,
+    /// repo-scoped commands auto-discover `<repo>/.orca/policy.toml` or fall back to neutral defaults.
+    #[arg(long, global = true, env = "ORCA_KERNEL_POLICY")]
+    policy: Option<PathBuf>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -58,6 +61,19 @@ struct Cli {
 enum Commands {
     /// Initialize a durable SQLite WAL kernel ledger at `--ledger` (and register `--run-id` if set).
     Init,
+    /// Generate a declarative Policy-as-Data manifest (`.orca/policy.toml`) for a repository.
+    InitPolicy {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Preset template: `neutral` (repo-agnostic default) or `rust-desktop-audio`.
+        #[arg(long, default_value = "neutral")]
+        preset: String,
+        #[arg(long)]
+        project_name: Option<String>,
+        /// Optional output path (defaults to `<repo>/.orca/policy.toml`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Inspect a Cargo workspace dependency DAG and topological parallel waves.
     Dag {
         #[arg(long, default_value = ".")]
@@ -104,7 +120,7 @@ enum Commands {
     },
     /// Print Draft 2020-12 JSON Schema (and optional example) for canonical `orca-kernel` DTOs.
     Schema {
-        /// DTO schema kind: `contract`, `verdicts`, `findings`, `receipts`, `assurance-receipt`, or `role`.
+        /// DTO schema kind: `contract`, `verdicts`, `findings`, `receipts`, `assurance-receipt`, `role`, or `policy`.
         kind: String,
         /// Include a copy-ready minimal JSON example alongside the schema.
         #[arg(long, default_value_t = false)]
@@ -117,7 +133,7 @@ enum Commands {
         #[arg(long)]
         repo: Option<PathBuf>,
     },
-    /// Project a strictly budgeted Two-Tier Push Capsule (<= 400L) for a stage.
+    /// Project a strictly budgeted Two-Tier Push Capsule (defaults to policy `budgets.capsule_soft_lines`).
     ProjectCapsule {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -127,8 +143,9 @@ enum Commands {
         contract: PathBuf,
         #[arg(long)]
         stage: String,
-        #[arg(long, default_value_t = MAX_PUSH_CAPSULE_LINES)]
-        max_lines: usize,
+        /// Optional line budget override (defaults to active policy `budgets.capsule_soft_lines`).
+        #[arg(long)]
+        max_lines: Option<usize>,
         /// Optional Markdown output path; writes the clean Push Capsule directly and prints a compact summary.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -144,7 +161,7 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Run 6-Class 0-Token Static Radar (panic, unsafe SHM, RT blocking, secret, wildcard, boundary) over paths.
+    /// Run 0-Token Static Radar parameterized by the active `WorkspacePolicy` over paths.
     Radar {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -167,7 +184,7 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         p0_kernel: bool,
     },
-    /// Partition a real git diff range into Directed Obligation Audit Shards (<= 1,800L diff) + 1 Global Seam Shard.
+    /// Partition a real git diff range into Directed Obligation Audit Shards + 1 Global Seam Shard using `WorkspacePolicy`.
     AuditShard {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -175,8 +192,9 @@ enum Commands {
         base: String,
         #[arg(long, default_value = "HEAD")]
         head: String,
-        #[arg(long, default_value_t = MAX_AUDIT_SHARD_DIFF_LINES)]
-        max_lines: usize,
+        /// Optional diff line cap override (defaults to active policy `budgets.audit_shard_diff_lines`).
+        #[arg(long)]
+        max_lines: Option<usize>,
         /// Optional output directory; writes `<shard_id>.md`, `shards.json`, and `summary.json` directly.
         #[arg(long)]
         out_dir: Option<PathBuf>,
@@ -288,7 +306,7 @@ enum Commands {
         #[arg(long)]
         max_seconds: Option<u64>,
     },
-    /// Exhaustively validate all 6 minimalist next-gen bot packs against live CLI subcommands and OCap rules.
+    /// Dynamically discover and validate bot packs against live CLI subcommands and formal CS/OCap axioms.
     ValidatePacks {
         #[arg(long, default_value = "bot-packs")]
         dir: PathBuf,
@@ -370,6 +388,7 @@ fn live_subcommand_names() -> BTreeSet<String> {
 fn command_tag(cmd: &Commands) -> &'static str {
     match cmd {
         Commands::Init => "init",
+        Commands::InitPolicy { .. } => "init-policy",
         Commands::Dag { .. } => "dag",
         Commands::Index { .. } => "index",
         Commands::Lens { .. } => "lens",
@@ -466,6 +485,20 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
                 "hash_chain_valid": valid,
             });
             println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Commands::InitPolicy {
+            repo,
+            preset,
+            project_name,
+            out,
+        } => {
+            let summary = init_policy_cli(
+                &repo,
+                &preset,
+                project_name.as_deref(),
+                out.as_deref(),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
         }
         Commands::Dag { repo } => {
             let dag = WorkspaceDag::load_from_cargo_metadata(&repo)?;
@@ -665,11 +698,13 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             max_lines,
             out,
         } => {
+            let (pol, _pol_src) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
+            let eff_max_lines = max_lines.unwrap_or(pol.budgets.capsule_soft_lines);
             let parsed: ContractIR = serde_json::from_str(&fs::read_to_string(&contract)?)?;
             let dag = WorkspaceDag::load_from_cargo_metadata(&repo)?;
             let store = StackedFactStore::open_base(&repo, &db)?;
             let capsule =
-                project_push_capsule(&parsed, &stage, &store, Some(&dag), &[], max_lines)?;
+                project_push_capsule(&parsed, &stage, &store, Some(&dag), &[], eff_max_lines)?;
             let est_tokens = (capsule.markdown.len() as u64).div_ceil(4);
             telemetry.record_capsule(&stage, capsule.total_lines, est_tokens);
             if let Some(out_path) = out {
@@ -724,7 +759,8 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             }
         }
         Commands::Radar { repo, paths } => {
-            let hits = scan_workspace_paths_for_radar(&repo, &paths)?;
+            let (pol, _pol_src) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
+            let hits = scan_workspace_paths_with_policy(&repo, &paths, &pol.radar)?;
             println!("{}", serde_json::to_string_pretty(&hits)?);
         }
         Commands::TierC {
@@ -783,11 +819,13 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             max_lines,
             out_dir,
         } => {
-            let files = parse_git_diff_u3(&repo, &base, &head)?;
+            let (pol, _pol_src) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
+            let files = parse_git_diff_u3_with_policy(&repo, &base, &head, &pol.topology)?;
             let rels: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
-            let radar = scan_workspace_paths_for_radar(&repo, &rels)?;
-            let shards =
-                partition_directed_audit_shards(&files, None, None, &radar, None, max_lines);
+            let radar = scan_workspace_paths_with_policy(&repo, &rels, &pol.radar)?;
+            let shards = partition_directed_audit_shards_with_policy(
+                &files, None, None, &radar, None, &pol, max_lines,
+            );
             if let Some(dir) = out_dir {
                 let summary = write_audit_shard_dir(&dir, &shards)?;
                 println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -1024,7 +1062,11 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
         }
         Commands::ValidatePacks { dir } => {
             let live_cmds = live_subcommand_names();
-            let report = validate_bot_packs(&dir, &live_cmds)?;
+            let pol = match cli.policy.as_deref() {
+                Some(p) => WorkspacePolicy::load_from_path(p)?,
+                None => WorkspacePolicy::neutral_default(),
+            };
+            let report = validate_bot_packs_with_policy(&dir, &live_cmds, &pol.pack_axioms)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Commands::VerifyLedger => {

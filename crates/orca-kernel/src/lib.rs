@@ -4,8 +4,8 @@ pub mod mcp;
 pub mod otel;
 
 pub use botpacks::{
-    BotPackManifest, BotPackSummary, BotPackValidationReport, CANONICAL_BOT_PACKS,
-    MAX_SKILL_LINES, validate_bot_packs,
+    BotPackManifest, BotPackSummary, BotPackValidationReport, DEFAULT_SKILL_ADVISORY_LINES,
+    DEFAULT_SOUL_ADVISORY_LINES, validate_bot_packs, validate_bot_packs_with_policy,
 };
 pub use guards::{
     ContextualGuard, HumanGateGuard, QualitativeGuard, QuantitativeGuard, QuantitativeUsage,

@@ -14,12 +14,16 @@ pub use formal::{
     generate_kani_harness_template, run_selective_tier_c,
 };
 pub use oracles::{TierToolProbe, probe_advanced_oracle_tools, run_diff_scoped_mutation_test};
-pub use radar::{scan_source_for_radar, scan_workspace_paths_for_radar};
+pub use radar::{
+    scan_source_for_radar, scan_source_with_policy, scan_workspace_paths_for_radar,
+    scan_workspace_paths_with_policy,
+};
 pub use reducer::reduce_audit_verdicts;
 pub use runner::DetachedActivityRunner;
 pub use sharder::{
-    classify_crate_tier_and_owner, parse_git_diff_u3, parse_unified_diff_text,
-    partition_directed_audit_shards,
+    classify_crate_tier_and_owner, classify_crate_tier_and_owner_with_policy, parse_git_diff_u3,
+    parse_git_diff_u3_with_policy, parse_unified_diff_text, parse_unified_diff_text_with_policy,
+    partition_directed_audit_shards, partition_directed_audit_shards_with_policy,
 };
 
 #[cfg(test)]
