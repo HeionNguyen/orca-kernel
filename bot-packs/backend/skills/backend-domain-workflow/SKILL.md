@@ -1,12 +1,15 @@
 ---
 name: backend-domain-workflow
-description: Isolated CoW Backend & Real-Time Rust builder workflow for orca-kernel v0.2.0 — <=400L Push Capsule, lens body|range|callers, comma/multi-path radar, Selective Tier C P0 checks, and CoW slot execution.
+description: Isolated CoW Backend Domain Executor workflow for orca-kernel — policy-budgeted Push Capsule, semantic lens drill-down, scoped edits, policy-driven static radar, Selective Tier C formal checks, and cryptographic stage receipts.
 ---
 
-# Backend & RT Worker Workflow (`@backend` | `orca-kernel v0.2.0`)
+# Backend Domain Execution Loop (`@backend`)
 
-## Standard Loop
-1. Read Push Capsule (`<= 400L`) once (`.mli` upstream signatures + complete `Type -> method` skeleton + Thin Slice).
-2. Use `orca-kernel lens` (`--mode symbol|callers|body|range|thin_slice`) for targeted drill-down and full method bodies (`--mode body` or `--mode range --query path:start-end`) instead of blind raw `read_file` dumps.
-3. Apply changes strictly inside `W_i` (via MCP `edit_in_frame` when `serve-mcp` is active, or surgical edits inside your isolated CoW slot / worktree).
-4. Run `orca-kernel radar --repo . --paths <f1,f2,...>` (`0` P0/P1 blocking), verify P0 kernels via `orca-kernel tier-c --p0-kernel`, pass scoped `cargo clippy`/`cargo test`, and mint receipt / record stage telemetry.
+## Decision Loop & Postconditions
+1. **Capsule & Semantic Inspection:** Read your projected Push Capsule once, then drill into exact definitions and callers via `orca-kernel lens --mode symbol|body|range|callers|thin_slice` so context stays focused on relevant symbols.
+2. **Scoped Implementation in CoW Isolation:** Apply changes strictly inside your assigned write frame `W_i` (via MCP `edit_in_frame` when `serve-mcp` is active, or inside your isolated CoW slot / worktree). Keep resource bounds explicit, errors typed, and critical-path invariants verified according to the repository's `.orca/policy.toml`.
+3. **Static Radar & Selective Formal Oracles:** Run `orca-kernel radar --repo . --paths <changed_files>` to verify zero blocking findings against active policy predicates (`critical_rt_paths`, panic hygiene, secret/safety checks). For high-risk kernels (`unsafe`, lock-free, FFI, concurrency), run `orca-kernel tier-c --p0-kernel`.
+4. **Scoped Verification & Evidence:** Pass scoped build, lint, and test suites, then record completion via `orca-kernel mint-receipt` and `orca-kernel record-event`.
+
+## Progressive Disclosure
+- Exact `lens`, `radar`, `tier-c`, and CoW `slot` invocation templates: [Domain Execution & Oracles Reference](references/domain-execution-and-oracles.md).

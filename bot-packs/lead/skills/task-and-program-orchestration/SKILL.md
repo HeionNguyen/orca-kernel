@@ -1,14 +1,16 @@
 ---
 name: task-and-program-orchestration
-description: Pure Control-Plane Orchestrator for orca-kernel v0.2.0 — stateful ledger/OTel tracking, Cargo DAG contract compiler, <=400L Push Capsules, CoW slots, Quotient Fix, in-toto receipts, and GenAI Scorecard.
+description: Declarative Control-Plane orchestration workflow for orca-kernel — policy discovery, Cargo DAG contract compilation, Shift-Left RFC seam alignment, budgeted Push Capsules, CoW wave execution, Quotient Fix loops, and cryptographic admission.
 ---
 
-# Lead Control Plane (`@lead` | `orca-kernel v0.2.0`)
+# Control-Plane Reconciliation Loop (`@lead`)
 
-## Standard Loop
-1. Export `ORCA_KERNEL_LEDGER`, `ORCA_KERNEL_RUN_ID`, and `ORCA_KERNEL_TRACE` (or pass `--ledger`/`--run-id`/`--trace`) so every CLI command populates `kernel.sqlite` and `otel.jsonl` automatically.
-2. Run `orca-kernel init`, `orca-kernel dag --repo .`, and `orca-kernel index --repo . --db <db>` once on `SHA_BASE`.
-3. Generate `contract.ir.json` directly via `orca-kernel compile-contract --repo . --slice-id <id> --base-sha <sha> --targets <crates> --goal <text> --out contract.ir.json` (never hand-probe schemas; use `orca-kernel schema <kind> --example` when needed).
-4. Project `<= 400L` Push Capsules via `orca-kernel project-capsule --out <capsule.md>`, dispatch parallel workers into isolated CoW slots (`orca-kernel slot provision/exec/commit` or disjoint worktrees), and log settled stages via `orca-kernel record-event --kind task_passed` + `orca-kernel mint-receipt`.
-5. On Audit `ChangesRequired`, run `orca-kernel quotient-fix --out quotient-fix-rN.json` (`C_slice ⊘ C_passed`) targeting ONLY failing files.
-6. On `Approved`, run `orca-kernel verify-ledger`, `orca-kernel verify-chain`, and publish `orca-kernel scorecard --format markdown`.
+## Decision Loop & Postconditions
+1. **Policy & Telemetry Bootstrap:** Export `ORCA_KERNEL_LEDGER`, `ORCA_KERNEL_RUN_ID`, and `ORCA_KERNEL_TRACE` (and ensure `.orca/policy.toml` exists or initialize one via `orca-kernel init-policy`). Initialize state with `orca-kernel init`, inspect topology via `orca-kernel dag`, and index symbols once on `SHA_BASE` via `orca-kernel index`.
+2. **Contract Compilation & Shift-Left Alignment:** Compile a DAG-ordered, pairwise-disjoint `ContractIR` via `orca-kernel compile-contract --out contract.ir.json`. Route shared interface/ABI changes through the `ContractSteward` (`@core`) and invite early seam validation from the `AdversarialVerifier` (`@audit`) prior to broad parallel fan-out.
+3. **Budgeted Projection & Elastic Dispatch:** Project policy-budgeted Push Capsules via `orca-kernel project-capsule --out <capsule.md>` (inheriting active `budgets.capsule_soft_lines` from `.orca/policy.toml`). Dispatch independent stages into isolated CoW slots (`orca-kernel slot`) or disjoint worktrees whenever parallel benefit exceeds coordination overhead, and record settled outcomes via `orca-kernel record-event` + `orca-kernel mint-receipt`.
+4. **Quotient Fix Convergence:** When verification emits `ChangesRequired`, compile a narrowed round contract (`C_slice ⊘ C_passed`) via `orca-kernel quotient-fix --out quotient-fix-rN.json` targeting strictly unresolved findings while preserving passed stages.
+5. **Cryptographic Admission & Observability:** On `Approved`, verify `orca-kernel verify-ledger` and `orca-kernel verify-chain`, then publish `orca-kernel scorecard --format markdown`.
+
+## Progressive Disclosure
+- Detailed command templates, environment variables, and schema lookup patterns: [Reconciliation & CLI Reference](references/reconciliation-and-cli.md).

@@ -557,7 +557,9 @@ fn m3_gate_2_exhaustive_six_bot_packs_and_cli_surface_validation() -> OrcaResult
         ("ops", "workspace-lifecycle-ops"),
     ];
     for (pack, slug) in packs_slugs {
-        fs::create_dir_all(tmp.path().join(pack).join("skills").join(slug))?;
+        let src_skill_dir = packs_dir.join(pack).join("skills").join(slug);
+        let dst_skill_dir = tmp.path().join(pack).join("skills").join(slug);
+        fs::create_dir_all(&dst_skill_dir)?;
         fs::copy(
             packs_dir.join(pack).join("SOUL.md"),
             tmp.path().join(pack).join("SOUL.md"),
@@ -566,10 +568,18 @@ fn m3_gate_2_exhaustive_six_bot_packs_and_cli_surface_validation() -> OrcaResult
             packs_dir.join(pack).join("role.json"),
             tmp.path().join(pack).join("role.json"),
         )?;
-        fs::copy(
-            packs_dir.join(pack).join("skills").join(slug).join("SKILL.md"),
-            tmp.path().join(pack).join("skills").join(slug).join("SKILL.md"),
-        )?;
+        fs::copy(src_skill_dir.join("SKILL.md"), dst_skill_dir.join("SKILL.md"))?;
+        let src_refs = src_skill_dir.join("references");
+        if src_refs.is_dir() {
+            let dst_refs = dst_skill_dir.join("references");
+            fs::create_dir_all(&dst_refs)?;
+            for entry in fs::read_dir(&src_refs)? {
+                let entry = entry?;
+                if entry.path().is_file() {
+                    fs::copy(entry.path(), dst_refs.join(entry.file_name()))?;
+                }
+            }
+        }
     }
 
     let known_cmds: BTreeSet<String> = [

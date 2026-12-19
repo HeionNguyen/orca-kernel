@@ -170,15 +170,24 @@ impl Default for BudgetPolicy {
     }
 }
 
-/// Formal CS axioms enforced by `validate-packs` (independent of arbitrary bot names!).
+/// Formal 5-Axiom CS verification policy enforced by `validate-packs` (independent of arbitrary bot names!).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PackAxiomPolicy {
-    /// Clark-Wilson Separation of Duties: `Roles(EditInFrame) ∩ Roles(Admit) = ∅`.
+    /// Axiom 1 — Clark-Wilson Separation of Duties: `Roles(EditInFrame) ∩ Roles(Admit) = ∅`.
     #[serde(default = "default_true")]
     pub enforce_clark_wilson_sod: bool,
-    /// Oracle Secrecy: `Roles(EditInFrame) ∩ Roles(ReadHeldOut) = ∅`.
+    /// Axiom 2 — Oracle Secrecy (Bell-LaPadula): `Roles(EditInFrame) ∩ Roles(ReadHeldOut) = ∅`.
     #[serde(default = "default_true")]
     pub enforce_oracle_secrecy: bool,
+    /// Axiom 3 — Irreversible Effect Gating: any role declaring `irreversible_effects` MUST set `requires_human_gate = true`.
+    #[serde(default = "default_true")]
+    pub enforce_irreversible_human_gate: bool,
+    /// Axiom 4 — Separation Logic Disjointness: peer `DomainExecutor` packs MUST have pairwise-disjoint `tier_tags`.
+    #[serde(default = "default_true")]
+    pub enforce_domain_tier_disjointness: bool,
+    /// Axiom 5 — Surface Completeness: 100% of declared `cli_subcommands` exist on live CLI and all `references/*.md` links resolve.
+    #[serde(default = "default_true")]
+    pub enforce_surface_completeness: bool,
     /// Optional list of required role IDs for this specific workspace (empty = accept ANY valid roster!).
     #[serde(default)]
     pub required_roles: Vec<String>,
@@ -188,6 +197,12 @@ pub struct PackAxiomPolicy {
     /// Advisory soft line target for `SKILL.md` (emits telemetry warning, never blocks unless 0 lines).
     #[serde(default = "default_skill_advisory_lines")]
     pub skill_advisory_lines: usize,
+    /// Non-blocking soft hygiene check reporting prose deny-list anti-patterns (`MUST NEVER`, `CẤM `, etc.) in advisories.
+    #[serde(default = "default_true")]
+    pub check_intent_driven_hygiene: bool,
+    /// Optional policy-specified terms that MUST NOT appear inside global project-agnostic bot packs (empty by default).
+    #[serde(default)]
+    pub forbidden_pack_terms: Vec<String>,
 }
 
 impl Default for PackAxiomPolicy {
@@ -195,9 +210,14 @@ impl Default for PackAxiomPolicy {
         Self {
             enforce_clark_wilson_sod: true,
             enforce_oracle_secrecy: true,
+            enforce_irreversible_human_gate: true,
+            enforce_domain_tier_disjointness: true,
+            enforce_surface_completeness: true,
             required_roles: Vec::new(),
             soul_advisory_lines: default_soul_advisory_lines(),
             skill_advisory_lines: default_skill_advisory_lines(),
+            check_intent_driven_hygiene: true,
+            forbidden_pack_terms: Vec::new(),
         }
     }
 }
@@ -402,8 +422,6 @@ impl WorkspacePolicy {
             },
             budgets: BudgetPolicy::default(),
             pack_axioms: PackAxiomPolicy {
-                enforce_clark_wilson_sod: true,
-                enforce_oracle_secrecy: true,
                 required_roles: vec![
                     "lead".to_string(),
                     "core".to_string(),
@@ -412,8 +430,7 @@ impl WorkspacePolicy {
                     "audit".to_string(),
                     "ops".to_string(),
                 ],
-                soul_advisory_lines: default_soul_advisory_lines(),
-                skill_advisory_lines: default_skill_advisory_lines(),
+                ..PackAxiomPolicy::default()
             },
         }
     }

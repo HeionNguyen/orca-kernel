@@ -17,6 +17,41 @@ pub enum RoleKind {
     Auditor,
 }
 
+/// The 5 mathematical Capability Archetypes (Mechanism) decoupled from arbitrary repo bot names (Policy).
+///
+/// Maps Team Topologies + CS Systems primitives onto structural capability boundaries:
+/// - `Controller`: Declarative Reconciliation Loop (Control Plane, zero repo writes).
+/// - `ContractSteward`: Interface Algebra & Reproducible Merge Queue (shared/glue/docs integration).
+/// - `DomainExecutor`: Parameterized domain implementation & Erlang-style supervision over disjoint tiers.
+/// - `AdversarialVerifier`: Independent verification & held-out oracle review (Clark-Wilson SoD, zero repo writes).
+/// - `ReliabilitySteward`: Active SRE, ledger integrity, crash recovery & Human-Gated maintenance (zero repo writes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityArchetype {
+    Controller,
+    ContractSteward,
+    DomainExecutor,
+    AdversarialVerifier,
+    ReliabilitySteward,
+}
+
+impl CapabilityArchetype {
+    /// Returns `true` only for archetypes permitted to hold repository mutation (`EditInFrame`).
+    pub const fn is_mutating(self) -> bool {
+        matches!(self, Self::ContractSteward | Self::DomainExecutor)
+    }
+
+    /// Canonical kernel `RoleKind` corresponding to this capability archetype.
+    pub const fn default_role_kind(self) -> RoleKind {
+        match self {
+            Self::Controller => RoleKind::Coordinator,
+            Self::ContractSteward | Self::DomainExecutor => RoleKind::Worker,
+            Self::AdversarialVerifier => RoleKind::Auditor,
+            Self::ReliabilitySteward => RoleKind::Planner,
+        }
+    }
+}
+
 /// The 5 focused ACI tool primitives exposed over per-task OCap Unix Domain Sockets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

@@ -1,12 +1,30 @@
 {
   "id": "lead",
-  "display_name": "Root Orchestrator (@lead)",
+  "display_name": "Control-Plane Controller (@lead)",
+  "archetype": "controller",
   "role_kind": "coordinator",
   "skill_slug": "task-and-program-orchestration",
-  "tier_tags": ["orchestrator"],
+  "tier_tags": ["control-plane"],
   "can_read_held_out": false,
   "requires_human_gate": false,
+  "irreversible_effects": [],
   "allowed_mcp_tools": ["lens", "verify", "admit", "checkpoint"],
-  "cli_subcommands": ["init", "init-policy", "dag", "index", "compile-contract", "schema", "validate-contract", "project-capsule", "quotient-fix", "mint-receipt", "record-event", "verify-chain", "verify-ledger", "slot", "serve-mcp", "scorecard"],
-  "max_push_capsule_lines": 400
+  "cli_subcommands": [
+    "init",
+    "init-policy",
+    "dag",
+    "index",
+    "compile-contract",
+    "schema",
+    "validate-contract",
+    "project-capsule",
+    "quotient-fix",
+    "mint-receipt",
+    "record-event",
+    "verify-chain",
+    "verify-ledger",
+    "slot",
+    "serve-mcp",
+    "scorecard"
+  ]
 }

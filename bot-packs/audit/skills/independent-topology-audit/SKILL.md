@@ -1,12 +1,15 @@
 ---
 name: independent-topology-audit
-description: Read-only Compositional Diff-Sketch Audit & Held-Out Assurance workflow for orca-kernel v0.2.0 — direct --out-dir shard export (<=1,800L), schema-first verdicts, lens body|callers, radar, Tier C, and in-toto chain verification.
+description: Read-only Adversarial Verification & Shift-Left Seam Audit workflow for orca-kernel — policy-driven audit sharding, semantic lens drill-down, static radar, Selective Tier C formal checks, in-toto chain verification, and deterministic verdict reduction.
 ---
 
-# Compositional Auditor Workflow (`@audit` | `orca-kernel v0.2.0`)
+# Adversarial Verification & Audit Loop (`@audit`)
 
-## Standard Loop
-1. Partition diff directly into Markdown shard files + `summary.json` using `orca-kernel audit-shard --repo . --base <base> --head <head> --out-dir <dir>` (zero `python3` JSON slicing; hard cap `<= 1,800L` diff / `< 2,000L` rendered, `0` duplicate `## 3B`, `1` Global Seam Shard).
-2. Inspect high-signal logic, concurrency, and boundary contracts using `orca-kernel lens --mode body|callers|range|thin_slice` and `orca-kernel radar --paths <f1,f2,...>`.
-3. Verify P0 kernels (`orca-kernel tier-c --p0-kernel`) and supply-chain integrity (`orca-kernel verify-chain` when `receipts.json` is provided).
-4. Inspect exact schema once via `orca-kernel schema verdicts --example`, emit `verdicts-rN.json`, and run `orca-kernel audit-reduce --verdicts <v> --out review-rN.json --findings-out findings-rN.json` to emit `Approved` vs `ChangesRequired`.
+## Decision Loop & Postconditions
+1. **Shift-Left Seam Review (Optional Early Pass):** When shared interfaces or `ContractIR` drafts land, inspect cross-tier DTOs and callers via `orca-kernel lens --mode symbol|callers` to catch interface mismatches before parallel domain implementation begins.
+2. **Policy-Driven Diff Sharding:** Partition the target git diff into bounded domain shards plus 1 Global Seam Shard using `orca-kernel audit-shard --repo . --base <base> --head <head> --out-dir <dir>` (automatically honoring `.orca/policy.toml` topology, radar rules, and shard budgets).
+3. **Risk-Focused Semantic Inspection & Formal Oracles:** Inspect high-risk paths (concurrency, `unsafe`/FFI, critical paths, cross-tier seams) via `orca-kernel lens --mode body|callers|range|thin_slice` and `orca-kernel radar --paths <files>`. Run `orca-kernel tier-c --p0-kernel` for high-assurance kernels and `orca-kernel verify-chain` whenever `receipts.json` is supplied.
+4. **Schema-First Deterministic Reduction:** Verify the exact verdict schema via `orca-kernel schema verdicts --example`, write `verdicts-rN.json`, and run `orca-kernel audit-reduce --verdicts verdicts-rN.json --out review-rN.json --findings-out findings-rN.json` to produce an auditable `Approved` or `ChangesRequired` gate decision.
+
+## Progressive Disclosure
+- Exact `audit-shard`, `audit-reduce`, `schema verdicts`, and `verify-chain` templates: [Audit & Verdict Protocol Reference](references/audit-and-verdict-protocol.md).

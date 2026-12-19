@@ -1,12 +1,21 @@
 {
   "id": "audit",
-  "display_name": "Compositional Auditor (@audit)",
+  "display_name": "Adversarial Verifier (@audit)",
+  "archetype": "adversarial_verifier",
   "role_kind": "auditor",
   "skill_slug": "independent-topology-audit",
   "tier_tags": ["audit", "seam"],
   "can_read_held_out": true,
   "requires_human_gate": false,
+  "irreversible_effects": [],
   "allowed_mcp_tools": ["lens", "verify", "checkpoint"],
-  "cli_subcommands": ["audit-shard", "audit-reduce", "lens", "schema", "radar", "tier-c", "verify-chain"],
-  "max_push_capsule_lines": 400
+  "cli_subcommands": [
+    "audit-shard",
+    "audit-reduce",
+    "lens",
+    "schema",
+    "radar",
+    "tier-c",
+    "verify-chain"
+  ]
 }

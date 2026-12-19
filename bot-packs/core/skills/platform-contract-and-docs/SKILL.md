@@ -1,11 +1,15 @@
 ---
 name: platform-contract-and-docs
-description: Core ABI, protocol DTO, and workspace integrator workflow for orca-kernel v0.2.0 — <=400L Push Capsule, lens body|range|callers, comma/multi-path radar, thin entrypoint enforcement, and in-toto receipts.
+description: Contract Steward & Merge-Queue workflow for orca-kernel — interface-first shared DTO/trait design, semantic lens inspection, policy-driven boundary radar, transactional wave integration, and receipt provenance.
 ---
 
-# Core ABI & Integrator Workflow (`@core` | `orca-kernel v0.2.0`)
+# Contract & Merge-Queue Loop (`@core`)
 
-## Standard Loop
-1. Read Push Capsule (`<= 400L`) once and inspect target definitions via `orca-kernel lens --mode symbol|body|range|callers`.
-2. Enforce strict shared-crate boundaries (`#[serde(try_from = "Raw...")]` DTO invariants, zero UI/audio deps in protocol, thin entrypoint `main.rs <= 150L`).
-3. Run `orca-kernel radar --repo . --paths <f1,f2,...>` (`0` P0/P1 findings), full workspace gates (`clippy -D warnings`, `cargo test --workspace --locked`, release check), and mint receipt / record task outcome.
+## Decision Loop & Postconditions
+1. **Context Acquisition:** Read your projected Push Capsule once and use `orca-kernel lens --mode symbol|body|range|callers` to inspect existing public interfaces and downstream call sites with minimal token overhead.
+2. **Interface & Boundary Precision:** Implement shared protocol types, typed error contracts, and thin application wiring strictly within your assigned write frame `W_i`, honoring the active dependency DAG (`orca-kernel dag`) and `.orca/policy.toml` invariants.
+3. **Policy Radar & Reproducible Integration:** Run `orca-kernel radar --repo . --paths <changed_files>` to verify zero policy violations (including any repo-defined entrypoint budgets or forbidden cross-layer imports). When integrating parallel domain waves, verify disjointness and commit cleanly via `orca-kernel slot commit` or transactional workspace merges.
+4. **Workspace Gates & Provenance:** Pass workspace-level build, lint, and test oracles, verify candidate receipts (`orca-kernel verify-receipt` when provided), and emit stage evidence (`orca-kernel mint-receipt` + `orca-kernel record-event`).
+
+## Progressive Disclosure
+- Interface validation patterns, transactional wave integration, and verification checklist: [Interface & Merge Queue Reference](references/interface-and-merge-queue.md).

@@ -13,7 +13,9 @@ pub use audit::{
     AuditFileDiff, AuditShard, AuditShardKind, MAX_AUDIT_SHARD_DIFF_LINES,
     MAX_AUDIT_SHARD_RENDERED_LINES, ReducedAuditReport, ShardVerdict, ShipVerdict,
 };
-pub use capability::{AttenuationRequest, CapToken, DEFAULT_HELD_OUT_PREFIX, RoleKind, ToolName};
+pub use capability::{
+    AttenuationRequest, CapToken, CapabilityArchetype, DEFAULT_HELD_OUT_PREFIX, RoleKind, ToolName,
+};
 pub use contract::{
     AssumeGuarantee, AssuranceTier, AuditFinding, ContractIR, FindingSeverity, FrameSpec,
     MAX_PUSH_CAPSULE_LINES, ObligationIR, OracleSpec, PushCapsule, StageContract,

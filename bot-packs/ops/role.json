@@ -1,12 +1,24 @@
 {
   "id": "ops",
-  "display_name": "Kernel Ops & Governance (@ops)",
+  "display_name": "Reliability & SRE Steward (@ops)",
+  "archetype": "reliability_steward",
   "role_kind": "planner",
   "skill_slug": "workspace-lifecycle-ops",
   "tier_tags": ["ops"],
   "can_read_held_out": false,
   "requires_human_gate": true,
+  "irreversible_effects": [
+    "slot_purge_target_cache",
+    "ledger_compaction"
+  ],
   "allowed_mcp_tools": ["lens", "checkpoint"],
-  "cli_subcommands": ["init-policy", "verify-ledger", "recover", "scorecard", "validate-packs", "slot", "schema"],
-  "max_push_capsule_lines": 400
+  "cli_subcommands": [
+    "init-policy",
+    "verify-ledger",
+    "recover",
+    "scorecard",
+    "validate-packs",
+    "slot",
+    "schema"
+  ]
 }

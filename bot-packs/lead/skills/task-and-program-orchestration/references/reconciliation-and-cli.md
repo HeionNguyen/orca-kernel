@@ -1,0 +1,47 @@
+# Reconciliation & CLI Reference (`@lead`)
+
+## 1. Stateful Telemetry & Policy Environment
+Set once per slice run so every `orca-kernel` subcommand records hash-chained ledger events and OTel GenAI spans automatically:
+
+```bash
+export ORCA_KERNEL_LEDGER=".orca-nextgen-state/kernel.sqlite"
+export ORCA_KERNEL_RUN_ID="run-<slice-id>"
+export ORCA_KERNEL_TRACE=".orca-nextgen-state/otel.jsonl"
+# Optional explicit policy override (auto-discovers <repo>/.orca/policy.toml by default):
+export ORCA_KERNEL_POLICY=".orca/policy.toml"
+```
+
+## 2. Standard Control-Plane Command Sequence
+```bash
+# Bootstrap ledger, policy (if absent), DAG, and S-Glean symbol index
+orca-kernel init
+orca-kernel init-policy --repo . --preset neutral          # or --preset rust-desktop-audio
+orca-kernel dag --repo .
+orca-kernel index --repo . --db .orca-nextgen-state/base.facts.db
+
+# Compile validated, pairwise-disjoint ContractIR directly from Cargo metadata
+orca-kernel compile-contract \
+  --repo . --slice-id <slice-id> --base-sha <sha> \
+  --targets <crate-a,crate-b> --goal "<objective>" \
+  --out .orca-nextgen-state/contract.ir.json
+
+# Project policy-budgeted Push Capsule for a stage
+orca-kernel project-capsule \
+  --repo . --db .orca-nextgen-state/base.facts.db \
+  --contract .orca-nextgen-state/contract.ir.json \
+  --stage <stage-id> --out .orca-nextgen-state/capsule-<stage>.md
+
+# Record settled stage outcomes & link cryptographic receipts
+orca-kernel record-event --kind task_passed --task-id <stage-id> --wave <w> --role coordinator
+orca-kernel mint-receipt \
+  --contract .orca-nextgen-state/contract.ir.json --stage <stage-id> \
+  --materials-sha <base> --products-sha <head> --out .orca-nextgen-state/receipts.json
+```
+
+## 3. Schema Discovery & Quotient Fix
+- Inspect exact Draft 2020-12 DTO schemas with examples on demand:
+  `orca-kernel schema <contract|verdicts|findings|receipts|assurance-receipt|role|policy> --example`
+- Narrow Round-2+ remediation strictly to failing obligations:
+  `orca-kernel quotient-fix --contract contract.ir.json --findings findings-r1.json --round 2 --out quotient-fix-r2.json`
+- Final release verification:
+  `orca-kernel verify-ledger && orca-kernel verify-chain --receipts receipts.json --base-sha <base> --final-sha <head> && orca-kernel scorecard --format markdown`

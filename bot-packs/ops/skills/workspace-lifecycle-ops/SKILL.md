@@ -1,12 +1,15 @@
 ---
 name: workspace-lifecycle-ops
-description: Kernel operations, durable WAL ledger integrity, CoW APFS/reflink slot maintenance, bot-pack governance, and OTel GenAI Scorecard reporting for orca-kernel v0.2.0.
+description: Active SRE & Governance Steward workflow for orca-kernel — WAL ledger hash-chain verification, deterministic crash recovery, declarative Policy-as-Data scaffolding, 5-axiom bot-pack validation, OTel SLO scorecards, and Human-Gated slot maintenance.
 ---
 
-# Kernel Ops & Governance Workflow (`@ops` | `orca-kernel v0.2.0`)
+# Active SRE & Governance Loop (`@ops`)
 
-## Standard Loop
-1. Verify durable ledger integrity (`orca-kernel verify-ledger`) and perform crash recovery (`orca-kernel recover`) when needed.
-2. Manage CoW slots cleanly (`orca-kernel slot list` / `orca-kernel slot cleanup`), requiring Human Gate before destructive target-cache purges (`--purge-target`).
-3. Validate native Orca bot packs (`orca-kernel validate-packs --dir ~/.orca/bots`) and inspect DTO schemas (`orca-kernel schema <kind>`).
-4. Export final run telemetry via `orca-kernel scorecard --format markdown`.
+## Decision Loop & Postconditions
+1. **Ledger Integrity & Deterministic Recovery:** Audit the append-only SHA-256 hash chain via `orca-kernel verify-ledger`, and invoke `orca-kernel recover` after any interrupted run to restore deterministic wave state.
+2. **Policy & Pack Axiomatic Governance:** Scaffold or inspect repository policies via `orca-kernel init-policy` / `orca-kernel schema policy --example`, and verify installed bot packs against all 5 formal CS/OCap axioms via `orca-kernel validate-packs`.
+3. **Closed-Loop SLO Telemetry:** Export run metrics via `orca-kernel scorecard --format markdown` (and JSON when automating), highlighting tool adherence, latency trends, and quota pressure for subsequent waves.
+4. **Human-Gated Slot Maintenance:** Inspect active CoW shadow slots via `orca-kernel slot list` and reclaim finished slots via `orca-kernel slot cleanup`. Obtain explicit Owner Human-Gate approval prior to irreversible actions (`--purge-target` or ledger compaction).
+
+## Progressive Disclosure
+- Operational runbook commands for ledger recovery, policy validation, and slot maintenance: [SRE & Governance Reference](references/sre-and-governance.md).

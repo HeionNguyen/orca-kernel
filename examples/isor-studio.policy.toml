@@ -74,6 +74,10 @@ audit_shard_rendered_lines = 2000
 [pack_axioms]
 enforce_clark_wilson_sod = true
 enforce_oracle_secrecy = true
+enforce_irreversible_human_gate = true
+enforce_domain_tier_disjointness = true
+enforce_surface_completeness = true
+check_intent_driven_hygiene = true
 required_roles = ["lead", "core", "backend", "frontend", "audit", "ops"]
 soul_advisory_lines = 40
 skill_advisory_lines = 70

@@ -1,11 +1,15 @@
 ---
 name: frontend-ui-workflow
-description: Isolated CoW Desktop/GPUI UI worker workflow for orca-kernel v0.2.0 — <=400L Push Capsule, lens body|range|callers, multi-path radar, protocol-only boundaries, and headless UI tests.
+description: Isolated CoW UI & Client Domain Executor workflow for orca-kernel — policy-budgeted Push Capsule, semantic lens inspection, protocol-decoupled UI architecture, policy radar checks, deterministic headless tests, and stage receipts.
 ---
 
-# Frontend / GPUI Worker Workflow (`@frontend` | `orca-kernel v0.2.0`)
+# UI & Client Domain Execution Loop (`@frontend`)
 
-## Standard Loop
-1. Read Push Capsule (`<= 400L`) once and use `orca-kernel lens --mode symbol|body|range|callers` instead of dumping full files.
-2. Communicate with backend exclusively via protocol DTOs/traits (`0` backend crate imports, `0` foreground blocking I/O, `0` 120Hz `cx.notify()`, floating native windows only).
-3. Run `orca-kernel radar --repo . --paths <f1,f2,...>` (`0` P0/P1 findings), pass scoped `clippy -D warnings` + headless `#[gpui::test]` suites, and mint receipt / record stage telemetry.
+## Decision Loop & Postconditions
+1. **Capsule & Semantic Inspection:** Read your projected Push Capsule once and use `orca-kernel lens --mode symbol|body|range|callers` to inspect protocol DTOs, UI state structs, and component views cleanly.
+2. **Protocol-Decoupled Implementation:** Implement UI state, actions, and rendering strictly inside your assigned write frame `W_i`, communicating with backend services exclusively through the repository's shared protocol interfaces and asynchronous channels while keeping foreground interaction paths responsive.
+3. **Policy Boundary Verification:** Run `orca-kernel radar --repo . --paths <changed_files>` to verify zero layer-inversion imports or production panic hazards against `<repo>/.orca/policy.toml`.
+4. **Headless Test Oracles & Provenance:** Pass scoped lint and deterministic headless UI test suites (using mock protocol backends rather than live OS windows), then emit stage provenance via `orca-kernel mint-receipt` and `orca-kernel record-event`.
+
+## Progressive Disclosure
+- Protocol decoupling checks, targeted `lens` commands, and headless verification patterns: [UI Decoupling & Testing Reference](references/ui-decoupling-and-testing.md).
