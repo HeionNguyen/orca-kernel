@@ -45,3 +45,14 @@ orca-kernel mint-receipt \
   `orca-kernel quotient-fix --contract contract.ir.json --findings findings-r1.json --round 2 --out quotient-fix-r2.json`
 - Final release verification:
   `orca-kernel verify-ledger && orca-kernel verify-chain --receipts receipts.json --base-sha <base> --final-sha <head> && orca-kernel scorecard --format markdown`
+
+## 4. Closed-Loop Amdahl Scheduling & Atomic Wave Barriers (`v0.5.0`)
+```bash
+# Compile Amdahl Cost-Model wave schedule (Inline vs FanOutPods) using live AIMD W(t) + RFC 6298 RTO
+orca-kernel schedule plan --repo . --contract .orca-nextgen-state/contract.ir.json --domain llm-default
+
+# Open EXACTLY-ONCE atomic countdown barrier & settle stages idempotently
+orca-kernel barrier create --repo . --barrier-id wave-1 --wave 1 --tasks stage-a,stage-b --domain llm-default
+orca-kernel barrier settle --task-id stage-a --idempotency-key idem-stage-a --passed true
+orca-kernel barrier status --barrier-id wave-1
+```

@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use orca_engine::KernelEngine;
+use orca_engine::{KernelEngine, plan_contract_schedule};
 use orca_intel::StackedFactStore;
 use orca_kernel::botpacks::BotPackManifest;
 use orca_kernel::mcp::{OcapMcpHandler, OcapSocketServer};
@@ -14,10 +14,10 @@ use orca_substrate::{
     commit_wave_transactional, extract_scoped_patch, run_sandboxed_command,
 };
 use orca_types::{
-    AssuranceReceipt, AuditFinding, AuditShard, AuditShardKind, CapToken, ContractIR,
-    DEFAULT_HELD_OUT_PREFIX, DEFAULT_REPO_POLICY_TOML, InTotoLink, OracleEvidence, OrcaError,
-    OrcaResult, ProvisionMethod, RoleKind, ShardVerdict, ToolName, WorkspacePolicy, now_epoch_ms,
-    sha256_str,
+    AssuranceReceipt, AuditFinding, AuditShard, AuditShardKind, BarrierPolicy, BudgetPolicy,
+    CapToken, ContractIR, DEFAULT_HELD_OUT_PREFIX, DEFAULT_REPO_POLICY_TOML, FeedbackSignal,
+    InTotoLink, OracleEvidence, OrcaError, OrcaResult, ProvisionMethod, RiskTier, RoleKind,
+    ShardVerdict, ToolName, WorkspacePolicy, now_epoch_ms, sha256_str,
 };
 use orca_verify::mint_in_toto_link;
 use schemars::schema_for;
@@ -343,6 +343,8 @@ pub fn write_audit_shard_dir(out_dir: &Path, shards: &[AuditShard]) -> OrcaResul
 
     let mut peak_diff_lines = 0usize;
     let mut peak_rendered_lines = 0usize;
+    let mut peak_estimated_tokens = 0usize;
+    let mut high_risk_shards = 0usize;
     let mut duplicate_3b_count = 0usize;
     let mut global_seam_count = 0usize;
     let mut owner_role_breakdown: BTreeMap<String, usize> = BTreeMap::new();
@@ -365,6 +367,10 @@ pub fn write_audit_shard_dir(out_dir: &Path, shards: &[AuditShard]) -> OrcaResul
 
         peak_diff_lines = peak_diff_lines.max(shard.effective_diff_lines);
         peak_rendered_lines = peak_rendered_lines.max(shard.total_lines);
+        peak_estimated_tokens = peak_estimated_tokens.max(shard.estimated_tokens);
+        if shard.kind == AuditShardKind::Domain && shard.risk_tier == RiskTier::High {
+            high_risk_shards += 1;
+        }
         if shard.markdown.contains("## 3B") {
             duplicate_3b_count += 1;
         }
@@ -384,6 +390,11 @@ pub fn write_audit_shard_dir(out_dir: &Path, shards: &[AuditShard]) -> OrcaResul
             "file_count": shard.files.len(),
             "diff_lines": shard.effective_diff_lines,
             "rendered_lines": shard.total_lines,
+            "estimated_tokens": shard.estimated_tokens,
+            "token_budget": shard.token_budget,
+            "risk_score": shard.risk_score,
+            "risk_tier": shard.risk_tier,
+            "elided_units": shard.elided_units,
             "markdown_path": md_path.display().to_string(),
         }));
     }
@@ -397,8 +408,10 @@ pub fn write_audit_shard_dir(out_dir: &Path, shards: &[AuditShard]) -> OrcaResul
         "total_shards": shards.len(),
         "domain_shards": shards.len().saturating_sub(global_seam_count),
         "global_seam_shards": global_seam_count,
+        "high_risk_shards": high_risk_shards,
         "peak_diff_lines": peak_diff_lines,
         "peak_rendered_lines": peak_rendered_lines,
+        "peak_estimated_tokens": peak_estimated_tokens,
         "duplicate_3b_count": duplicate_3b_count,
         "owner_role_breakdown": owner_role_breakdown,
         "shards": entries,
@@ -864,5 +877,156 @@ fn parse_role_kind(s: &str) -> OrcaResult<RoleKind> {
         other => Err(OrcaError::Validation(format!(
             "unsupported role '{other}': expected coordinator|planner|worker|verifier|auditor"
         ))),
+    }
+}
+
+/// Runs `orca-kernel schedule status` returning durable AIMD concurrency + RFC 6298 Adaptive RTO state.
+pub fn schedule_status_cli(
+    ledger: &Path,
+    domain: &str,
+    budgets: &BudgetPolicy,
+) -> OrcaResult<serde_json::Value> {
+    let engine = KernelEngine::open(ledger)?;
+    let snap = engine.get_scheduler_domain_state(domain, budgets)?;
+    Ok(serde_json::to_value(&snap)?)
+}
+
+/// Runs `orca-kernel schedule feedback` updating AIMD `W(t)` and RFC 6298 `SRTT/RTTVAR/RTO` durably in SQLite WAL.
+pub fn schedule_feedback_cli(
+    ledger: &Path,
+    run_id: &str,
+    domain: &str,
+    outcome: &str,
+    observed_ms: Option<u64>,
+    budgets: &BudgetPolicy,
+) -> OrcaResult<serde_json::Value> {
+    let signal = match outcome {
+        "clean" | "clean_wave" | "ok" => FeedbackSignal::CleanWave,
+        "quota_429" | "429" | "rate_limit" => FeedbackSignal::Quota429,
+        "congestion" | "queue_congestion" => FeedbackSignal::QueueCongestion,
+        other => {
+            return Err(OrcaError::Validation(format!(
+                "unsupported schedule feedback outcome '{other}': expected clean|quota_429|congestion"
+            )));
+        }
+    };
+    let engine = KernelEngine::open(ledger)?;
+    engine.ensure_run(run_id, "scheduled")?;
+    let snap = engine.record_scheduler_feedback(
+        run_id,
+        domain,
+        signal,
+        observed_ms,
+        budgets,
+        now_epoch_ms(),
+    )?;
+    Ok(serde_json::to_value(&snap)?)
+}
+
+/// Runs `orca-kernel schedule plan` generating an Amdahl Cost-Model wave schedule from `ContractIR` + live AIMD/RTO.
+pub fn schedule_plan_cli(
+    ledger: &Path,
+    contract_path: &Path,
+    domain: &str,
+    budgets: &BudgetPolicy,
+    out_path: Option<&Path>,
+) -> OrcaResult<serde_json::Value> {
+    let contract: ContractIR = serde_json::from_str(&fs::read_to_string(contract_path)?)?;
+    let engine = KernelEngine::open(ledger)?;
+    let snap = engine.get_scheduler_domain_state(domain, budgets)?;
+    let plan = plan_contract_schedule(&contract, &snap, budgets, None);
+    if let Some(p) = out_path {
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(p, serde_json::to_vec_pretty(&plan)?)?;
+    }
+    Ok(serde_json::to_value(&plan)?)
+}
+
+/// Runs `orca-kernel barrier create` opening an `EXACTLY-ONCE` SQLite countdown barrier and registering its tasks.
+#[allow(clippy::too_many_arguments)]
+pub fn barrier_create_cli(
+    ledger: &Path,
+    run_id: &str,
+    barrier_id: &str,
+    wave_index: u32,
+    tasks: &[String],
+    domain: &str,
+    policy_str: &str,
+    budgets: &BudgetPolicy,
+) -> OrcaResult<serde_json::Value> {
+    if tasks.is_empty() {
+        return Err(OrcaError::Validation(
+            "barrier create requires at least one task id via `--tasks`".to_string(),
+        ));
+    }
+    let policy = match policy_str {
+        "all_must_pass" | "all-must-pass" => BarrierPolicy::AllMustPass,
+        "all_settled" | "all-settled" => BarrierPolicy::AllSettled,
+        other => {
+            return Err(OrcaError::Validation(format!(
+                "unsupported barrier policy '{other}': expected all_must_pass|all_settled"
+            )));
+        }
+    };
+    let engine = KernelEngine::open(ledger)?;
+    engine.ensure_run(run_id, "barrier")?;
+    let _ = engine.get_scheduler_domain_state(domain, budgets)?;
+    let expected = u32::try_from(tasks.len())
+        .map_err(|_| OrcaError::Validation("too many tasks for barrier".to_string()))?;
+    engine.open_wave_barrier(barrier_id, run_id, wave_index, expected, policy)?;
+    for t in tasks {
+        let tid = t.trim();
+        if tid.is_empty() {
+            return Err(OrcaError::Validation("empty task_id in --tasks".to_string()));
+        }
+        engine.enqueue_task(tid, run_id, barrier_id, domain, 10, 3)?;
+    }
+    let rec = engine.get_barrier(barrier_id)?;
+    Ok(serde_json::json!({
+        "barrier": rec,
+        "registered_tasks": tasks,
+    }))
+}
+
+/// Runs `orca-kernel barrier settle` settling a task with IETF Draft 08 idempotency and `EXACTLY-ONCE` barrier firing.
+pub fn barrier_settle_cli(
+    ledger: &Path,
+    task_id: &str,
+    idempotency_key: &str,
+    passed: bool,
+    receipt_hash: Option<&str>,
+    error_msg: Option<&str>,
+) -> OrcaResult<serde_json::Value> {
+    let engine = KernelEngine::open(ledger)?;
+    let outcome =
+        engine.record_task_settlement(task_id, idempotency_key, passed, receipt_hash, error_msg)?;
+    Ok(serde_json::to_value(&outcome)?)
+}
+
+/// Runs `orca-kernel barrier status` inspecting either a single `--barrier-id` or all barriers for `--run-id`.
+pub fn barrier_status_cli(
+    ledger: &Path,
+    barrier_id: Option<&str>,
+    run_id: Option<&str>,
+) -> OrcaResult<serde_json::Value> {
+    let engine = KernelEngine::open(ledger)?;
+    if let Some(bid) = barrier_id {
+        let rec = engine.get_barrier(bid)?;
+        Ok(serde_json::to_value(&rec)?)
+    } else if let Some(rid) = run_id {
+        let list = engine.list_barriers_for_run(rid)?;
+        Ok(serde_json::json!({
+            "run_id": rid,
+            "barriers": list,
+            "count": list.len(),
+        }))
+    } else {
+        Err(OrcaError::Validation(
+            "barrier status requires either `--barrier-id <id>` or `--run-id <run>`".to_string(),
+        ))
     }
 }

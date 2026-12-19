@@ -7,12 +7,13 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use cli_ops::{
-    CliTelemetry, emit_schema, init_policy_cli, mint_receipt_cli, parse_range_query,
-    record_event_cli, run_serve_mcp, slot_cleanup, slot_commit, slot_exec, slot_list,
-    slot_provision, write_audit_shard_dir,
+    CliTelemetry, barrier_create_cli, barrier_settle_cli, barrier_status_cli, emit_schema,
+    init_policy_cli, mint_receipt_cli, parse_range_query, record_event_cli, run_serve_mcp,
+    schedule_feedback_cli, schedule_plan_cli, schedule_status_cli, slot_cleanup, slot_commit,
+    slot_exec, slot_list, slot_provision, write_audit_shard_dir,
 };
 use orca_contract::{
-    compile_contract_from_dag, compile_quotient_fix_contract, project_push_capsule,
+    compile_contract_from_dag, compile_quotient_fix_contract, project_push_capsule_with_policy,
     validate_contract_ir,
 };
 use orca_engine::KernelEngine;
@@ -306,6 +307,16 @@ enum Commands {
         #[arg(long)]
         max_seconds: Option<u64>,
     },
+    /// Closed-loop AIMD Concurrency Controller, RFC 6298 Adaptive RTO & Amdahl Cost-Model Wave Scheduler.
+    Schedule {
+        #[command(subcommand)]
+        action: ScheduleCommands,
+    },
+    /// Manage `EXACTLY-ONCE` SQLite WAL wave countdown barriers with IETF Draft 08 idempotency.
+    Barrier {
+        #[command(subcommand)]
+        action: BarrierCommands,
+    },
     /// Dynamically discover and validate bot packs against live CLI subcommands and formal CS/OCap axioms.
     ValidatePacks {
         #[arg(long, default_value = "bot-packs")]
@@ -319,6 +330,80 @@ enum Commands {
     Scorecard {
         #[arg(long, default_value = "json")]
         format: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ScheduleCommands {
+    /// Inspect current AIMD concurrency window `W(t)` and RFC 6298 Adaptive RTO state for a domain.
+    Status {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = "llm-default")]
+        domain: String,
+    },
+    /// Feed measured execution signals (`clean|quota_429|congestion` + `--observed-ms`) into AIMD + RFC 6298.
+    Feedback {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = "llm-default")]
+        domain: String,
+        /// Outcome signal: `clean`, `quota_429`, or `congestion`.
+        #[arg(long)]
+        outcome: String,
+        /// Observed task/wave duration in milliseconds to update RFC 6298 `SRTT`/`RTTVAR`/`RTO`.
+        #[arg(long)]
+        observed_ms: Option<u64>,
+    },
+    /// Compile an Amdahl Cost-Model wave schedule (`Inline` vs `FanOutPods`) from `ContractIR` + live AIMD/RTO.
+    Plan {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        contract: PathBuf,
+        #[arg(long, default_value = "llm-default")]
+        domain: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BarrierCommands {
+    /// Open an `EXACTLY-ONCE` atomic wave countdown barrier and enqueue its stage tasks.
+    Create {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        barrier_id: String,
+        #[arg(long, default_value_t = 0)]
+        wave: u32,
+        /// Comma-separated or repeated task IDs belonging to this wave barrier.
+        #[arg(long, required = true, value_delimiter = ',', num_args = 1..)]
+        tasks: Vec<String>,
+        #[arg(long, default_value = "llm-default")]
+        domain: String,
+        /// Barrier completion policy: `all_must_pass` (default) or `all_settled`.
+        #[arg(long, default_value = "all_must_pass")]
+        barrier_policy: String,
+    },
+    /// Settle a barrier task with IETF Draft 08 idempotency (`barrier_fired=true` for EXACTLY ONE winner).
+    Settle {
+        #[arg(long)]
+        task_id: String,
+        #[arg(long)]
+        idempotency_key: String,
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        passed: bool,
+        #[arg(long)]
+        receipt_hash: Option<String>,
+        #[arg(long)]
+        error: Option<String>,
+    },
+    /// Inspect status of a single `--barrier-id` or all barriers in `--run-id`.
+    Status {
+        #[arg(long)]
+        barrier_id: Option<String>,
     },
 }
 
@@ -407,6 +492,8 @@ fn command_tag(cmd: &Commands) -> &'static str {
         Commands::VerifyReceipt { .. } => "verify-receipt",
         Commands::Slot { .. } => "slot",
         Commands::ServeMcp { .. } => "serve-mcp",
+        Commands::Schedule { .. } => "schedule",
+        Commands::Barrier { .. } => "barrier",
         Commands::ValidatePacks { .. } => "validate-packs",
         Commands::VerifyLedger => "verify-ledger",
         Commands::Recover => "recover",
@@ -423,6 +510,8 @@ fn should_auto_record(cmd: &Commands) -> bool {
             | Commands::Scorecard { .. }
             | Commands::RecordEvent { .. }
             | Commands::ServeMcp { .. }
+            | Commands::Schedule { .. }
+            | Commands::Barrier { .. }
     )
 }
 
@@ -699,14 +788,19 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             out,
         } => {
             let (pol, _pol_src) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
-            let eff_max_lines = max_lines.unwrap_or(pol.budgets.capsule_soft_lines);
             let parsed: ContractIR = serde_json::from_str(&fs::read_to_string(&contract)?)?;
             let dag = WorkspaceDag::load_from_cargo_metadata(&repo)?;
             let store = StackedFactStore::open_base(&repo, &db)?;
-            let capsule =
-                project_push_capsule(&parsed, &stage, &store, Some(&dag), &[], eff_max_lines)?;
-            let est_tokens = (capsule.markdown.len() as u64).div_ceil(4);
-            telemetry.record_capsule(&stage, capsule.total_lines, est_tokens);
+            let capsule = project_push_capsule_with_policy(
+                &parsed,
+                &stage,
+                &store,
+                Some(&dag),
+                &[],
+                &pol.budgets,
+                max_lines,
+            )?;
+            telemetry.record_capsule(&stage, capsule.total_lines, capsule.estimated_tokens as u64);
             if let Some(out_path) = out {
                 if let Some(parent) = out_path.parent()
                     && !parent.as_os_str().is_empty()
@@ -722,7 +816,9 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
                     "upstream_interface_lines": capsule.upstream_interface_lines,
                     "target_skeleton_slice_lines": capsule.target_skeleton_slice_lines,
                     "oracle_pull_lines": capsule.oracle_pull_lines,
-                    "estimated_tokens": est_tokens,
+                    "estimated_tokens": capsule.estimated_tokens,
+                    "token_budget": capsule.token_budget,
+                    "elided_semantic_units": capsule.elided_semantic_units,
                 });
                 println!("{}", serde_json::to_string_pretty(&summary)?);
             } else {
@@ -1059,6 +1155,90 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
                 max_seconds,
                 telemetry,
             )?;
+        }
+        Commands::Schedule { action } => {
+            let ledger = cli
+                .ledger
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_LEDGER_PATH));
+            let run_id = cli.run_id.unwrap_or_else(|| "default-run".to_string());
+            let out = match action {
+                ScheduleCommands::Status { repo, domain } => {
+                    let (pol, _) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
+                    schedule_status_cli(&ledger, &domain, &pol.budgets)?
+                }
+                ScheduleCommands::Feedback {
+                    repo,
+                    domain,
+                    outcome,
+                    observed_ms,
+                } => {
+                    let (pol, _) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
+                    schedule_feedback_cli(
+                        &ledger,
+                        &run_id,
+                        &domain,
+                        &outcome,
+                        observed_ms,
+                        &pol.budgets,
+                    )?
+                }
+                ScheduleCommands::Plan {
+                    repo,
+                    contract,
+                    domain,
+                    out,
+                } => {
+                    let (pol, _) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
+                    schedule_plan_cli(&ledger, &contract, &domain, &pol.budgets, out.as_deref())?
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Commands::Barrier { action } => {
+            let ledger = cli
+                .ledger
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_LEDGER_PATH));
+            let out = match action {
+                BarrierCommands::Create {
+                    repo,
+                    barrier_id,
+                    wave,
+                    tasks,
+                    domain,
+                    barrier_policy,
+                } => {
+                    let run_id = cli.run_id.unwrap_or_else(|| "default-run".to_string());
+                    let (pol, _) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
+                    barrier_create_cli(
+                        &ledger,
+                        &run_id,
+                        &barrier_id,
+                        wave,
+                        &tasks,
+                        &domain,
+                        &barrier_policy,
+                        &pol.budgets,
+                    )?
+                }
+                BarrierCommands::Settle {
+                    task_id,
+                    idempotency_key,
+                    passed,
+                    receipt_hash,
+                    error,
+                } => barrier_settle_cli(
+                    &ledger,
+                    &task_id,
+                    &idempotency_key,
+                    passed,
+                    receipt_hash.as_deref(),
+                    error.as_deref(),
+                )?,
+                BarrierCommands::Status { barrier_id } => {
+                    barrier_status_cli(&ledger, barrier_id.as_deref(), cli.run_id.as_deref())?
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&out)?);
         }
         Commands::ValidatePacks { dir } => {
             let live_cmds = live_subcommand_names();

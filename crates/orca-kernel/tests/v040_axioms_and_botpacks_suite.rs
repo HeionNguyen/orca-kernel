@@ -42,6 +42,8 @@ fn live_cli_set() -> BTreeSet<String> {
         "verify-receipt",
         "slot",
         "serve-mcp",
+        "schedule",
+        "barrier",
         "validate-packs",
         "verify-ledger",
         "recover",

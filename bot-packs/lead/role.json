@@ -25,6 +25,8 @@
     "verify-ledger",
     "slot",
     "serve-mcp",
+    "schedule",
+    "barrier",
     "scorecard"
   ]
 }

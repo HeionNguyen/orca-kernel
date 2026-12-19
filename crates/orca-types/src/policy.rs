@@ -142,10 +142,10 @@ impl Default for RadarPolicy {
     }
 }
 
-/// Soft, model-aware budgeting parameters (no longer hardcoded constants inside kernel engines).
+/// Soft, model-aware budgeting & adaptive control parameters (no hardcoded magic constants inside kernel engines).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BudgetPolicy {
-    /// Target model context window in tokens (informs proportional budgeting & telemetry).
+    /// Target model context window in tokens (informs proportional token budgeting & telemetry).
     #[serde(default = "default_model_context_tokens")]
     pub model_context_tokens: usize,
     /// Soft line target for projected Push Capsules.
@@ -157,6 +157,24 @@ pub struct BudgetPolicy {
     /// Soft rendered line target per Audit Shard.
     #[serde(default = "default_shard_rendered_lines")]
     pub audit_shard_rendered_lines: usize,
+    /// Push Capsule soft token budget in basis points of `model_context_tokens` (default `300` = `3.0%`).
+    #[serde(default = "default_capsule_token_ratio_bps")]
+    pub capsule_token_ratio_bps: u32,
+    /// Audit Shard soft token budget in basis points of `model_context_tokens` (default `1200` = `12.0%`).
+    #[serde(default = "default_shard_token_ratio_bps")]
+    pub shard_token_ratio_bps: u32,
+    /// Minimum adaptive RFC 6298 timeout clamp in milliseconds (default `15_000` ms).
+    #[serde(default = "default_min_rto_ms")]
+    pub min_rto_ms: u64,
+    /// Maximum adaptive RFC 6298 timeout clamp in milliseconds (default `600_000` ms).
+    #[serde(default = "default_max_rto_ms")]
+    pub max_rto_ms: u64,
+    /// Initial RFC 6298 timeout before the first observed sample (default `90_000` ms).
+    #[serde(default = "default_initial_rto_ms")]
+    pub initial_rto_ms: u64,
+    /// Estimated per-pod spawn/coordination overhead in milliseconds for Amdahl's Law scheduling.
+    #[serde(default = "default_spawn_overhead_ms")]
+    pub spawn_overhead_ms: u64,
 }
 
 impl Default for BudgetPolicy {
@@ -166,8 +184,42 @@ impl Default for BudgetPolicy {
             capsule_soft_lines: default_capsule_lines(),
             audit_shard_diff_lines: default_shard_diff_lines(),
             audit_shard_rendered_lines: default_shard_rendered_lines(),
+            capsule_token_ratio_bps: default_capsule_token_ratio_bps(),
+            shard_token_ratio_bps: default_shard_token_ratio_bps(),
+            min_rto_ms: default_min_rto_ms(),
+            max_rto_ms: default_max_rto_ms(),
+            initial_rto_ms: default_initial_rto_ms(),
+            spawn_overhead_ms: default_spawn_overhead_ms(),
         }
     }
+}
+
+impl BudgetPolicy {
+    /// Computes proportional Push Capsule token budget (`α · model_context_tokens`, floor 1,000 tokens).
+    pub fn capsule_token_budget(&self) -> usize {
+        self.model_context_tokens
+            .saturating_mul(self.capsule_token_ratio_bps as usize)
+            .checked_div(10_000)
+            .unwrap_or(4_000)
+            .max(1_000)
+    }
+
+    /// Computes proportional Audit Shard token budget (`β · model_context_tokens`, floor 2,000 tokens).
+    pub fn shard_token_budget(&self) -> usize {
+        self.model_context_tokens
+            .saturating_mul(self.shard_token_ratio_bps as usize)
+            .checked_div(10_000)
+            .unwrap_or(16_000)
+            .max(2_000)
+    }
+}
+
+/// Deterministic fast token estimator (zero external tokenizer deps; conservative upper bound of char/4 and words).
+pub fn estimate_tokens(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    text.len().div_ceil(4).max(text.split_whitespace().count())
 }
 
 /// Formal 5-Axiom CS verification policy enforced by `validate-packs` (independent of arbitrary bot names!).
@@ -600,4 +652,22 @@ fn default_soul_advisory_lines() -> usize {
 }
 fn default_skill_advisory_lines() -> usize {
     70
+}
+fn default_capsule_token_ratio_bps() -> u32 {
+    300
+}
+fn default_shard_token_ratio_bps() -> u32 {
+    1200
+}
+fn default_min_rto_ms() -> u64 {
+    15_000
+}
+fn default_max_rto_ms() -> u64 {
+    600_000
+}
+fn default_initial_rto_ms() -> u64 {
+    90_000
+}
+fn default_spawn_overhead_ms() -> u64 {
+    8_000
 }

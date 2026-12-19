@@ -3,7 +3,7 @@ pub mod compiler;
 pub mod quotient;
 pub mod validator;
 
-pub use capsule::project_push_capsule;
+pub use capsule::{project_push_capsule, project_push_capsule_with_policy};
 pub use compiler::compile_contract_from_dag;
 pub use quotient::compile_quotient_fix_contract;
 pub use validator::{

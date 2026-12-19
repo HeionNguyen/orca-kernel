@@ -603,6 +603,8 @@ fn m3_gate_2_exhaustive_six_bot_packs_and_cli_surface_validation() -> OrcaResult
         "verify-receipt",
         "slot",
         "serve-mcp",
+        "schedule",
+        "barrier",
         "validate-packs",
         "verify-ledger",
         "recover",

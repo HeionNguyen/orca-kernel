@@ -28,3 +28,13 @@ orca-kernel slot cleanup --state-dir .orca-nextgen-state --slot-id <slot-id>
 # Irreversible target-cache purge (requires explicit Human Gate approval):
 orca-kernel slot cleanup --state-dir .orca-nextgen-state --slot-id <slot-id> --purge-target
 ```
+
+## 4. Closed-Loop AIMD & RFC 6298 Calibration (`v0.5.0`)
+```bash
+# Inspect active AIMD concurrency window W(t) & RFC 6298 SRTT/RTTVAR/RTO
+orca-kernel schedule status --repo . --domain llm-default
+
+# Feed measured wave outcome & latency into durable closed-loop controller
+orca-kernel schedule feedback --repo . --domain llm-default --outcome clean --observed-ms 42000
+orca-kernel schedule feedback --repo . --domain llm-default --outcome quota_429
+```

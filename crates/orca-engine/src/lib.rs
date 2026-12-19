@@ -1,6 +1,8 @@
 pub mod ledger;
+pub mod scheduler;
 
 pub use ledger::{FaultOutcome, KernelEngine, RecoveryReport};
+pub use scheduler::{hardware_parallelism, plan_contract_schedule, update_rfc6298_rto};
 
 #[cfg(test)]
 mod tests {

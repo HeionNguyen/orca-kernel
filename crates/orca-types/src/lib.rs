@@ -10,8 +10,8 @@ pub mod receipt;
 pub mod telemetry;
 
 pub use audit::{
-    AuditFileDiff, AuditShard, AuditShardKind, MAX_AUDIT_SHARD_DIFF_LINES,
-    MAX_AUDIT_SHARD_RENDERED_LINES, ReducedAuditReport, ShardVerdict, ShipVerdict,
+    AuditFileDiff, AuditShard, AuditShardKind, FileRiskProfile, MAX_AUDIT_SHARD_DIFF_LINES,
+    MAX_AUDIT_SHARD_RENDERED_LINES, ReducedAuditReport, RiskTier, ShardVerdict, ShipVerdict,
 };
 pub use capability::{
     AttenuationRequest, CapToken, CapabilityArchetype, DEFAULT_HELD_OUT_PREFIX, RoleKind, ToolName,
@@ -22,8 +22,10 @@ pub use contract::{
 };
 pub use error::{OrcaError, OrcaResult};
 pub use execution::{
-    BarrierPolicy, BarrierRecord, BarrierStatus, CapacityDomainState, EventRecord, FaultClass,
-    HumanGateRecord, HumanGateStatus, SettlementOutcome, TaskRecord, TaskStatus,
+    AdaptiveRtoState, BarrierPolicy, BarrierRecord, BarrierStatus, CapacityDomainState,
+    ContractSchedulePlan, EventRecord, ExecutionMode, FaultClass, FeedbackSignal, HumanGateRecord,
+    HumanGateStatus, SchedulerDomainSnapshot, SettlementOutcome, TaskRecord, TaskStatus,
+    WaveScheduleEntry,
 };
 pub use hash::{
     hex_encode, normalize_rel_path, now_epoch_ms, path_is_within, paths_overlap, sha256_hex,
@@ -38,7 +40,7 @@ pub use intel::{
 pub use policy::{
     BudgetPolicy, DEFAULT_REPO_POLICY_JSON, DEFAULT_REPO_POLICY_TOML, EntrypointLimitRule,
     ForbiddenImportRule, PackAxiomPolicy, RadarPolicy, TopologyPolicy, TopologyRule,
-    WorkspacePolicy, glob_match,
+    WorkspacePolicy, estimate_tokens, glob_match,
 };
 pub use receipt::{
     AdmissionVerdict, AssuranceReceipt, ConfinementTier, InTotoLink, MutationSummary,

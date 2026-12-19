@@ -21,9 +21,10 @@ pub use radar::{
 pub use reducer::reduce_audit_verdicts;
 pub use runner::DetachedActivityRunner;
 pub use sharder::{
-    classify_crate_tier_and_owner, classify_crate_tier_and_owner_with_policy, parse_git_diff_u3,
-    parse_git_diff_u3_with_policy, parse_unified_diff_text, parse_unified_diff_text_with_policy,
-    partition_directed_audit_shards, partition_directed_audit_shards_with_policy,
+    classify_crate_tier_and_owner, classify_crate_tier_and_owner_with_policy,
+    compute_file_risk_profile, parse_git_diff_u3, parse_git_diff_u3_with_policy,
+    parse_unified_diff_text, parse_unified_diff_text_with_policy, partition_directed_audit_shards,
+    partition_directed_audit_shards_with_policy,
 };
 
 #[cfg(test)]

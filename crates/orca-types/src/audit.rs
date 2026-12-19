@@ -35,7 +35,30 @@ impl AuditFileDiff {
     }
 }
 
-/// Single zero-duplication Compositional Audit Shard (`<= 1,800L` effective diff, `< 2,000L` rendered).
+/// Risk classification derived from AST/CST static signals (`unsafe`/FFI, RT/concurrency, cross-tier seam, fan-in, API delta).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskTier {
+    #[default]
+    Low,
+    Medium,
+    High,
+}
+
+/// Deterministic Risk-Weighted Audit Score breakdown for a single changed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileRiskProfile {
+    pub rel_path: String,
+    pub risk_score: u32,
+    pub risk_tier: RiskTier,
+    pub has_unsafe_or_ffi: bool,
+    pub is_rt_or_concurrency: bool,
+    pub is_cross_tier_seam: bool,
+    pub fan_in_callers: u32,
+    pub api_delta_count: u32,
+}
+
+/// Single zero-duplication Compositional Audit Shard parameterized by Policy-as-Data token & line budgets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AuditShard {
     pub shard_id: String,
@@ -48,6 +71,16 @@ pub struct AuditShard {
     pub effective_diff_lines: usize,
     pub total_lines: usize,
     pub max_lines_budget: usize,
+    #[serde(default)]
+    pub estimated_tokens: usize,
+    #[serde(default)]
+    pub token_budget: usize,
+    #[serde(default)]
+    pub risk_score: u32,
+    #[serde(default)]
+    pub risk_tier: RiskTier,
+    #[serde(default)]
+    pub elided_units: usize,
     pub markdown: String,
 }
 

@@ -290,7 +290,7 @@ pub struct AuditFinding {
     pub description: String,
 }
 
-/// Strictly budgeted Two-Tier Push Capsule (`<= 400` lines) projected from `ContractIR` + `S-Glean`.
+/// Policy-budgeted Two-Tier Push Capsule projected from `ContractIR` + `S-Glean` using atomic semantic units.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PushCapsule {
     pub stage_id: String,
@@ -301,6 +301,12 @@ pub struct PushCapsule {
     pub upstream_interface_lines: usize,
     pub target_skeleton_slice_lines: usize,
     pub oracle_pull_lines: usize,
+    #[serde(default)]
+    pub estimated_tokens: usize,
+    #[serde(default)]
+    pub token_budget: usize,
+    #[serde(default)]
+    pub elided_semantic_units: usize,
     pub markdown: String,
 }
 

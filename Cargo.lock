@@ -584,7 +584,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "orca-contract"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "orca-intel",
  "orca-types",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "orca-engine"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "orca-types",
  "rusqlite",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "orca-intel"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "orca-types",
  "ra_ap_syntax",
@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "orca-kernel"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "orca-contract",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "orca-substrate"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libc",
  "orca-types",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "orca-types"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "schemars",
  "serde",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "orca-verify"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "orca-intel",
  "orca-substrate",

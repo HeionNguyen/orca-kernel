@@ -1,33 +1,30 @@
-# `orca-kernel` (`v0.4.0`) — SOTA Agentic Orchestration Kernel
+# `orca-kernel` (`v0.5.0`) — SOTA Agentic Orchestration Kernel
 
-Greenfield Rust 2024 single static binary (`orca-kernel`, zero Python/venv runtime dependencies) implementing all 6 SOTA architectural blocks (`D-KPN`, `T-CoW`, `S-Glean`, `PC-AGC`, `S-VAA`, `OCap-ACI`), declarative **Policy-as-Data** (`.orca/policy.toml`), **5-Axiom CS/OCap Verification**, and project-agnostic **Intent-Driven Native Orca Agent Bot Packs** (`bot-packs/`).
+Greenfield Rust 2024 single static binary (`orca-kernel`, zero Python/venv runtime dependencies) implementing all 6 SOTA architectural blocks (`D-KPN`, `T-CoW`, `S-Glean`, `PC-AGC`, `S-VAA`, `OCap-ACI`), declarative **Policy-as-Data** (`.orca/policy.toml`), **5-Axiom CS/OCap Verification**, **Semantic Token Packaging & Risk-Weighted Audit**, **Closed-Loop AIMD + RFC 6298 Adaptive RTO**, and project-agnostic **Native Orca Agent Bot Packs** (`bot-packs/`).
 
-## What's New in `v0.4.0` (Phase 2: 5-Axiom Verification & Project-Agnostic Native Bot-Packs)
-1. **5 Abstract Capability Archetypes (`CapabilityArchetype`):** Decouples kernel capability mechanics (`controller`, `contract_steward`, `domain_executor`, `adversarial_verifier`, `reliability_steward`) from arbitrary repository bot rosters.
-2. **5 Formal CS & OCap Axioms in `validate-packs`:** Mechanically verifies every dynamically discovered N-bot directory against:
-   - **Axiom 1 — Clark-Wilson Separation of Duties:** `Roles(EditInFrame) ∩ Roles(Admit) = ∅` and non-mutating archetypes hold zero write tools.
-   - **Axiom 2 — Oracle Secrecy (Bell-LaPadula):** `Roles(EditInFrame) ∩ Roles(ReadHeldOut) = ∅`.
-   - **Axiom 3 — Irreversible Effect Gating:** Every pack declaring `irreversible_effects` MUST set `requires_human_gate = true`.
-   - **Axiom 4 — Separation Logic Domain Tier Disjointness:** Peer `DomainExecutor` packs MUST claim pairwise-disjoint `tier_tags`.
-   - **Axiom 5 — Surface & Progressive Disclosure Completeness:** 100% of declared `cli_subcommands` exist on the live CLI surface and 100% of `(references/*.md)` links in `SKILL.md` resolve to non-empty files.
-3. **100% Project-Agnostic, Intent-Driven Native Bot-Packs + Progressive Disclosure:** All 6 default packs (`lead`, `core`, `backend`, `frontend`, `audit`, `ops`) are rewritten with pure positive capability framing (zero project-specific leaks, zero hardcoded capsule line constants in `role.json`, zero prose deny-lists) plus on-demand `skills/<skill_slug>/references/*.md` manuals.
-4. **Dynamic Installer (`scripts/install-orca-kernel.sh`):** Discovers and installs any valid bot-pack roster dynamically with zero hardcoded bot names.
+## What's New in `v0.5.0` (Phase 3: Semantic Packaging, Risk-Weighted Audit & Closed-Loop AIMD/RTO Control)
+1. **Token-Budget & Atomic Semantic-Unit Push Capsules (`orca-contract`):** Replaces blind syntactic line clamping with proportional token budgets (`α · model_context_tokens` from `BudgetPolicy`) + atomic semantic packaging (`.mli` crates, per-file AST skeletons, PLDI 2007 Thin Slices). Overflowing units fold cleanly into 1-line `orca-kernel lens` Pull Handles (`elided_semantic_units`) with zero mid-function slicing.
+2. **Risk-Weighted Audit Scoring & Atomic Hunk Packaging (`orca-verify`):** Computes deterministic `RiskScore(f)` (`unsafe`/FFI, RT/concurrency, cross-tier seam, fan-in callers, API delta), sorts high-risk files and shards first (`RiskTier::High` receives `+25%` token headroom), packs `-U3` hunks atomically with `lens --mode range` Pull Handles on overflow, and exports `risk_score`, `risk_tier`, `estimated_tokens`, `token_budget`, and `elided_units` in `summary.json`.
+3. **Closed-Loop AIMD Concurrency + RFC 6298 Adaptive RTO + Amdahl Cost-Model Scheduler (`orca-engine` & CLI):**
+   - `orca-kernel schedule status|feedback|plan`: persists hardware-aware AIMD concurrency window `W(t)` (`+1` clean wave, `× 0.5` on `quota_429`/`congestion`) and exact RFC 6298 `SRTT`/`RTTVAR`/`RTO` estimates in `kernel.sqlite`, and generates Amdahl Cost-Model wave plans (`Inline` vs `FanOutPods`).
+   - `orca-kernel barrier create|settle|status`: exposes `EXACTLY-ONCE` SQLite WAL countdown barriers with IETF Draft 08 idempotency directly to the Control Plane and Domain Supervisors.
 
 ## Prior Releases
+- **`v0.4.0` (Phase 2 — 5-Axiom Verification & Project-Agnostic Native Bot-Packs):** 5 `CapabilityArchetype`s, 5 formal CS/OCap axioms in `validate-packs`, rewritten project-agnostic `bot-packs/` with Progressive Disclosure `references/*.md`, and dynamic installer.
 - **`v0.3.0` (Phase 1 — Separation of Mechanism from Policy):** Declarative `WorkspacePolicy` (`.orca/policy.toml` / `.json`), global `--policy` auto-discovery, `init-policy`, `schema policy --example`, policy-parameterized `radar` & `audit-shard`, and `examples/isor-studio.policy.toml`.
-- **`v0.2.0` (Full 6-Block CLI Activation):** Stateful global `--ledger`/`--run-id`/`--trace`, `mint-receipt`, `record-event`, `compile-contract`, `schema`, direct exporters (`project-capsule --out`, `audit-shard --out-dir`, `audit-reduce --out --findings-out`), `lens --mode body|range`, `serve-mcp`, and `slot provision|exec|commit|list|cleanup`.
+- **`v0.2.0` (Full 6-Block CLI Activation):** Stateful global `--ledger`/`--run-id`/`--trace`, `mint-receipt`, `record-event`, `compile-contract`, `schema`, direct exporters, `lens --mode body|range`, `serve-mcp`, and `slot provision|exec|commit|list|cleanup`.
 
 ## Strictly Acyclic 7-Crate Workspace DAG
 
 | Tier | Crate | Responsibility |
 | :--- | :--- | :--- |
-| **0** | `crates/orca-types` | Validated canonical domain schemas (`WorkspacePolicy`, `CapabilityArchetype`, `CapToken`, `ContractIR`, `FrameSpec`, `SymbolNode`, `SemanticDiffSketch`, `PushCapsule`, `InTotoLink`, `AuditShard`, `OtelSpan`, `RunScorecard`) |
+| **0** | `crates/orca-types` | Validated canonical domain schemas (`WorkspacePolicy`, `CapabilityArchetype`, `FileRiskProfile`, `AdaptiveRtoState`, `ContractSchedulePlan`, `CapToken`, `ContractIR`, `FrameSpec`, `SymbolNode`, `SemanticDiffSketch`, `PushCapsule`, `InTotoLink`, `AuditShard`, `OtelSpan`, `RunScorecard`) |
 | **1** | `crates/orca-substrate` | **Block 2 (`T-CoW`):** Persistent CoW shadow slots (macOS APFS `clonefile(2)` / Linux `FICLONE` / fallback) with persisted metadata, external `CARGO_TARGET_DIR` + `sccache`, OS sandbox driver (macOS Seatbelt `/usr/bin/sandbox-exec` SBPL / Linux `bwrap` / Transactional Airlock + `killpg`), 3-phase transactional wave commit |
 | **1** | `crates/orca-intel` | **Block 3 (`S-Glean`):** Lossless Rust 2024 CST (`ra_ap_syntax 0.0.372`), `cargo metadata` DAG + Kahn waves, single-pass `StackGraphResolver`, Stacked SQLite Fact Store (`base.facts.db` + `overlay.<slot>.db`, B-Tree `< 1 ms` queries), Thin Slicer (PLDI 2007), Salsa Early Cutoff, bounded line-range & body extraction, fuzzy symbol suggestions |
-| **1** | `crates/orca-engine` | **Block 1 (`D-KPN`):** SQLite WAL ACID ledger, SHA-256 event hash chain, IETF Draft 08 `idempotency_key`, `EXACTLY-ONCE` countdown barriers, OTP 4-Class fault supervision, Meta `Cap-and-Track`, action-hash Human Gates, `< 1s` crash recovery |
-| **2** | `crates/orca-contract` | **Block 4 (`PC-AGC`):** Separation-Logic Frame Disjointness validator, DAG-to-ContractIR compiler, Quotient Fix Compiler (`C_slice ⊘ C_passed`), Two-Tier Push Capsule Projector |
-| **2** | `crates/orca-verify` | **Block 5 (`S-VAA`):** Policy-parameterized 0-Token Static Radar, Detached Activity Runner, 4-Tier Stratified Oracles (`Tier A / B / B+ diff-scoped mutation / Selective Tier C Miri·Loom·Kani·Verus`), `in-toto` Link & Chain Verifier (`< 50 ms`), Policy-driven Directed Obligation Audit Sharder (`-U3` + `1` Global Seam), Deterministic Audit Reducer |
-| **3** | `crates/orca-kernel` | **Block 6 (`OCap-ACI`):** Single static binary `orca-kernel` (24 CLI subcommands + `serve-mcp` OCap UDS MCP Server), Policy-as-Data auto-discovery (`--policy`, `init-policy`), 4 Runtime Guard Classes, stateful OTel GenAI Scorecard (`json`/`markdown`), 5-Axiom CS/OCap bot-pack verifier |
+| **1** | `crates/orca-engine` | **Block 1 (`D-KPN`):** SQLite WAL ACID ledger, SHA-256 event hash chain, IETF Draft 08 `idempotency_key`, `EXACTLY-ONCE` countdown barriers, OTP 4-Class fault supervision, Closed-Loop AIMD Concurrency + RFC 6298 Adaptive RTO + Amdahl Cost-Model scheduler, action-hash Human Gates, `< 1s` crash recovery |
+| **2** | `crates/orca-contract` | **Block 4 (`PC-AGC`):** Separation-Logic Frame Disjointness validator, DAG-to-ContractIR compiler, Quotient Fix Compiler (`C_slice ⊘ C_passed`), Token-Budget & Semantic-Unit Push Capsule Projector |
+| **2** | `crates/orca-verify` | **Block 5 (`S-VAA`):** Policy-parameterized 0-Token Static Radar, Detached Activity Runner, 4-Tier Stratified Oracles (`Tier A / B / B+ diff-scoped mutation / Selective Tier C Miri·Loom·Kani·Verus`), `in-toto` Link & Chain Verifier (`< 50 ms`), Risk-Weighted Atomic-Hunk Audit Sharder (`-U3` + `1` Global Seam), Deterministic Audit Reducer |
+| **3** | `crates/orca-kernel` | **Block 6 (`OCap-ACI`):** Single static binary `orca-kernel` (26 CLI subcommands + `serve-mcp` OCap UDS MCP Server), Policy-as-Data auto-discovery (`--policy`, `init-policy`), Closed-Loop `schedule` & `barrier` CLI, 4 Runtime Guard Classes, stateful OTel GenAI Scorecard, 5-Axiom CS/OCap bot-pack verifier |
 
 ## Native Orca Agent Bot Packs (`bot-packs/`)
 
