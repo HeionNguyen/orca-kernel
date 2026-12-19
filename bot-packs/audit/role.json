@@ -10,6 +10,7 @@
   "irreversible_effects": [],
   "allowed_mcp_tools": ["lens", "verify", "checkpoint"],
   "cli_subcommands": [
+    "audit-plan",
     "audit-shard",
     "audit-reduce",
     "lens",

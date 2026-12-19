@@ -4,10 +4,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use orca_engine::KernelEngine;
+use orca_engine::{KernelEngine, update_rfc6298_rto};
 use orca_types::{
-    FaultClass, MAX_PUSH_CAPSULE_LINES, OrcaError, OrcaResult, OtelSpan, RunScorecard, TaskStatus,
-    now_epoch_ms, sha256_str,
+    BudgetPolicy, CalibrationProfile, FaultClass, FeedbackSignal, MAX_PUSH_CAPSULE_LINES,
+    OrcaError, OrcaResult, OtelSpan, RunScorecard, SloStatus, TaskStatus, now_epoch_ms, sha256_str,
 };
 
 /// Thread-safe append-only OpenTelemetry GenAI (`gen_ai.*` v1.37+) JSONL trace sink.
@@ -393,4 +393,189 @@ pub fn compute_scorecard(
         crash_count,
         markdown_summary,
     })
+}
+
+/// Active SRE Closed-Loop Calibration (`v0.6.0`): computes empirical SLO telemetry (`p50`/`p95` latency,
+/// tool adherence, error rate, quota pressure) from `kernel.sqlite` + `otel.jsonl` and optionally closes
+/// the feedback loop directly into `KernelEngine::record_scheduler_feedback` (`AIMD` + `RFC 6298 RTO`).
+pub fn compute_calibration_profile(
+    run_id: &str,
+    domain: &str,
+    engine: &KernelEngine,
+    trace_path: Option<&Path>,
+    budgets: &BudgetPolicy,
+    apply_feedback: bool,
+) -> OrcaResult<CalibrationProfile> {
+    let scorecard = compute_scorecard(run_id, engine, trace_path)?;
+    let spans = match trace_path {
+        Some(p) => read_otel_spans(p)?,
+        None => Vec::new(),
+    };
+    let mut durations: Vec<u64> = spans
+        .iter()
+        .filter(|s| s.run_id == run_id && s.end_time_ms >= s.start_time_ms)
+        .map(|s| u64::try_from(s.end_time_ms - s.start_time_ms).unwrap_or(0))
+        .collect();
+    durations.sort_unstable();
+
+    let p50_span_ms = percentile_u64(&durations, 50);
+    let p95_span_ms = percentile_u64(&durations, 95);
+    let error_rate_bps = (scorecard.error_spans.saturating_mul(10_000))
+        .checked_div(scorecard.total_spans)
+        .map_or(0, |v| u32::try_from(v).unwrap_or(10_000));
+
+    let current_snap = engine.get_scheduler_domain_state(domain, budgets)?;
+    let mut sre_findings = Vec::new();
+
+    if !scorecard.event_chain_valid {
+        sre_findings.push("CRITICAL: SQLite WAL SHA-256 event hash chain verification failed".to_string());
+    }
+    if scorecard.crash_count > 0 {
+        sre_findings.push(format!(
+            "CRITICAL: {} fatal crash event(s) observed in run '{run_id}'",
+            scorecard.crash_count
+        ));
+    }
+    if scorecard.spurious_wakeups > 0 {
+        sre_findings.push(format!(
+            "CRITICAL: {} spurious barrier wakeup(s) detected",
+            scorecard.spurious_wakeups
+        ));
+    }
+    if scorecard.quota_429_events > 0 || scorecard.usage_limit_collapses > 0 {
+        sre_findings.push(format!(
+            "DEGRADED: quota pressure detected (429_events={}, collapses={}) -> AIMD multiplicative decrease recommended",
+            scorecard.quota_429_events, scorecard.usage_limit_collapses
+        ));
+    }
+    if scorecard.tool_adherence_bps < 8_500 {
+        sre_findings.push(format!(
+            "DEGRADED: semantic tool adherence {:.2}% is below 85.00% SLO ({} raw fallbacks)",
+            f64::from(scorecard.tool_adherence_bps) / 100.0,
+            scorecard.raw_fallback_calls
+        ));
+    }
+    if scorecard.capsule_truncation_events > 0 {
+        sre_findings.push(format!(
+            "DEGRADED: {} capsule truncation event(s) observed — consider adjusting BudgetPolicy model_context_tokens",
+            scorecard.capsule_truncation_events
+        ));
+    }
+    if error_rate_bps > 1_000 {
+        sre_findings.push(format!(
+            "DEGRADED: span error rate {:.2}% exceeds 10.00% SLO",
+            f64::from(error_rate_bps) / 100.0
+        ));
+    }
+    if p95_span_ms > current_snap.rto.rto_ms {
+        sre_findings.push(format!(
+            "DEGRADED: P95 span latency ({p95_span_ms}ms) exceeded active RTO ({}ms) -> congestion backoff + RTO expansion",
+            current_snap.rto.rto_ms
+        ));
+    }
+
+    let slo_status = if !scorecard.event_chain_valid
+        || scorecard.crash_count > 0
+        || scorecard.spurious_wakeups > 0
+        || scorecard.usage_limit_collapses > 0
+    {
+        SloStatus::Critical
+    } else if !sre_findings.is_empty() {
+        SloStatus::Degraded
+    } else {
+        SloStatus::Healthy
+    };
+
+    let recommended_signal = if scorecard.quota_429_events > 0 || scorecard.usage_limit_collapses > 0
+    {
+        FeedbackSignal::Quota429
+    } else if error_rate_bps > 1_500 || p95_span_ms > current_snap.rto.rto_ms {
+        FeedbackSignal::QueueCongestion
+    } else {
+        FeedbackSignal::CleanWave
+    };
+
+    let recommended_observed_ms = if p95_span_ms > 0 {
+        Some(p95_span_ms)
+    } else {
+        None
+    };
+
+    let now = now_epoch_ms();
+    let (resulting_aimd_cap, resulting_rto_ms) = if apply_feedback {
+        engine.ensure_run(run_id, "calibrated")?;
+        let updated = engine.record_scheduler_feedback(
+            run_id,
+            domain,
+            recommended_signal,
+            recommended_observed_ms,
+            budgets,
+            now,
+        )?;
+        (updated.capacity.current_cap, updated.rto.rto_ms)
+    } else {
+        let sim_cap = match recommended_signal {
+            FeedbackSignal::CleanWave => current_snap
+                .capacity
+                .current_cap
+                .saturating_add(1)
+                .min(current_snap.capacity.max_cap)
+                .max(1),
+            FeedbackSignal::Quota429 | FeedbackSignal::QueueCongestion => {
+                (current_snap.capacity.current_cap / 2).max(1)
+            }
+        };
+        let sim_rto = match recommended_observed_ms {
+            Some(obs) => update_rfc6298_rto(&current_snap.rto, obs, now).rto_ms,
+            None => current_snap.rto.rto_ms,
+        };
+        (sim_cap, sim_rto)
+    };
+
+    let markdown_summary = format!(
+        "# Active SRE Calibration Profile — `{run_id}` (domain `{domain}`)\n\
+         - **SLO Status:** `{slo_status:?}` | **Ledger Valid:** `{}` | **Applied to Ledger:** `{apply_feedback}`\n\
+         - **Telemetry:** `spans={}` | `p50={p50_span_ms}ms` | `p95={p95_span_ms}ms` | `error_rate={:.2}%` | `tool_adherence={:.2}%`\n\
+         - **Closed-Loop Action:** `signal={recommended_signal:?}` | `resulting_aimd_cap={resulting_aimd_cap}` | `resulting_rto_ms={resulting_rto_ms}`\n\
+         - **Findings:** {}",
+        scorecard.event_chain_valid,
+        scorecard.total_spans,
+        f64::from(error_rate_bps) / 100.0,
+        f64::from(scorecard.tool_adherence_bps) / 100.0,
+        if sre_findings.is_empty() {
+            "none (all SLOs within budget)".to_string()
+        } else {
+            sre_findings.join("; ")
+        }
+    );
+
+    Ok(CalibrationProfile {
+        run_id: run_id.to_string(),
+        domain: domain.to_string(),
+        slo_status,
+        event_chain_valid: scorecard.event_chain_valid,
+        total_spans: scorecard.total_spans,
+        tool_adherence_bps: scorecard.tool_adherence_bps,
+        error_rate_bps,
+        p50_span_ms,
+        p95_span_ms,
+        quota_429_events: scorecard.quota_429_events,
+        raw_fallback_calls: scorecard.raw_fallback_calls,
+        capsule_truncation_events: scorecard.capsule_truncation_events,
+        recommended_signal,
+        recommended_observed_ms,
+        resulting_aimd_cap,
+        resulting_rto_ms,
+        applied_to_ledger: apply_feedback,
+        sre_findings,
+        markdown_summary,
+    })
+}
+
+fn percentile_u64(sorted: &[u64], pct: usize) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let idx = (sorted.len().saturating_sub(1)).saturating_mul(pct) / 100;
+    sorted.get(idx).copied().unwrap_or(0)
 }

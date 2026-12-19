@@ -7,10 +7,11 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use cli_ops::{
-    CliTelemetry, barrier_create_cli, barrier_settle_cli, barrier_status_cli, emit_schema,
-    init_policy_cli, mint_receipt_cli, parse_range_query, record_event_cli, run_serve_mcp,
-    schedule_feedback_cli, schedule_plan_cli, schedule_status_cli, slot_cleanup, slot_commit,
-    slot_exec, slot_list, slot_provision, write_audit_shard_dir,
+    CliTelemetry, audit_plan_cli, barrier_create_cli, barrier_settle_cli, barrier_status_cli,
+    calibrate_cli, dispatch_spec_cli, emit_schema, init_policy_cli, mint_receipt_cli,
+    parse_range_query, record_event_cli, run_serve_mcp, schedule_feedback_cli, schedule_plan_cli,
+    schedule_status_cli, slot_cleanup, slot_commit, slot_exec, slot_list, slot_provision,
+    write_audit_shard_dir,
 };
 use orca_contract::{
     compile_contract_from_dag, compile_quotient_fix_contract, project_push_capsule_with_policy,
@@ -317,6 +318,60 @@ enum Commands {
         #[command(subcommand)]
         action: BarrierCommands,
     },
+    /// Compile Plane-3 Ephemeral CoW Pod dispatch specs (`Cap_pod ⊑ Cap_domain` + Push Capsule + Adaptive RTO).
+    DispatchSpec {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = ".orca-nextgen-state/base.facts.db")]
+        db: PathBuf,
+        #[arg(long)]
+        contract: PathBuf,
+        /// Compile a single stage pod dispatch spec.
+        #[arg(long)]
+        stage: Option<String>,
+        /// Compile an entire topological wave's Plane-3 pod dispatch bundle.
+        #[arg(long)]
+        wave: Option<u32>,
+        #[arg(long, default_value = "llm-default")]
+        domain: String,
+        /// Optional output directory writing `<stage>.dispatch.md`, `<stage>.dispatch.json`, and wave bundle.
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+    },
+    /// Risk-Weighted Audit Batch Planner (`--base --head`) OR Shift-Left RFC Seam Check (`--rfc-contract`).
+    AuditPlan {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Shift-Left RFC mode: audit cross-tier seams, wave ordering, guarantees & held-out frames BEFORE coding.
+        #[arg(long)]
+        rfc_contract: Option<PathBuf>,
+        /// Diff mode base commit SHA (when `--rfc-contract` is omitted).
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long, default_value = "HEAD")]
+        head: String,
+        #[arg(long, default_value = "llm-default")]
+        domain: String,
+        /// Optional output directory writing shards + `audit-plan.json` (or `rfc-seam-report.{json,md}`).
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+    },
+    /// Active SRE closed-loop calibration from `kernel.sqlite` + `otel.jsonl` (optionally `--apply` to AIMD/RTO).
+    Calibrate {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = "llm-default")]
+        domain: String,
+        /// Persist recommended AIMD + RFC 6298 feedback directly into `kernel.sqlite`.
+        #[arg(long, default_value_t = false)]
+        apply: bool,
+        #[arg(long, default_value = "json")]
+        format: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Dynamically discover and validate bot packs against live CLI subcommands and formal CS/OCap axioms.
     ValidatePacks {
         #[arg(long, default_value = "bot-packs")]
@@ -494,6 +549,9 @@ fn command_tag(cmd: &Commands) -> &'static str {
         Commands::ServeMcp { .. } => "serve-mcp",
         Commands::Schedule { .. } => "schedule",
         Commands::Barrier { .. } => "barrier",
+        Commands::DispatchSpec { .. } => "dispatch-spec",
+        Commands::AuditPlan { .. } => "audit-plan",
+        Commands::Calibrate { .. } => "calibrate",
         Commands::ValidatePacks { .. } => "validate-packs",
         Commands::VerifyLedger => "verify-ledger",
         Commands::Recover => "recover",
@@ -512,6 +570,7 @@ fn should_auto_record(cmd: &Commands) -> bool {
             | Commands::ServeMcp { .. }
             | Commands::Schedule { .. }
             | Commands::Barrier { .. }
+            | Commands::Calibrate { .. }
     )
 }
 
@@ -1239,6 +1298,82 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
                 }
             };
             println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Commands::DispatchSpec {
+            repo,
+            db,
+            contract,
+            stage,
+            wave,
+            domain,
+            out_dir,
+        } => {
+            let ledger = cli
+                .ledger
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_LEDGER_PATH));
+            let run_id = cli.run_id.unwrap_or_else(|| "default-run".to_string());
+            let (pol, _) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
+            let out = dispatch_spec_cli(
+                &ledger,
+                &run_id,
+                &repo,
+                &db,
+                &contract,
+                stage.as_deref(),
+                wave,
+                &domain,
+                &pol,
+                out_dir.as_deref(),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Commands::AuditPlan {
+            repo,
+            db,
+            rfc_contract,
+            base,
+            head,
+            domain,
+            out_dir,
+        } => {
+            let ledger = cli
+                .ledger
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_LEDGER_PATH));
+            let (pol, _) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
+            let out = audit_plan_cli(
+                &ledger,
+                &repo,
+                db.as_deref(),
+                rfc_contract.as_deref(),
+                base.as_deref(),
+                &head,
+                &domain,
+                &pol,
+                out_dir.as_deref(),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Commands::Calibrate {
+            repo,
+            domain,
+            apply,
+            format,
+            out,
+        } => {
+            let ledger = require_ledger(cli.ledger)?;
+            let run_id = require_run_id(cli.run_id)?;
+            let (pol, _) = WorkspacePolicy::load_for_repo(&repo, cli.policy.as_deref())?;
+            let rendered = calibrate_cli(
+                &ledger,
+                &run_id,
+                cli.trace.as_deref(),
+                &domain,
+                &pol.budgets,
+                apply,
+                &format,
+                out.as_deref(),
+            )?;
+            println!("{rendered}");
         }
         Commands::ValidatePacks { dir } => {
             let live_cmds = live_subcommand_names();

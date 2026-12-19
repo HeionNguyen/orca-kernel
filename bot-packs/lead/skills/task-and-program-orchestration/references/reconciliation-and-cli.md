@@ -56,3 +56,15 @@ orca-kernel barrier create --repo . --barrier-id wave-1 --wave 1 --tasks stage-a
 orca-kernel barrier settle --task-id stage-a --idempotency-key idem-stage-a --passed true
 orca-kernel barrier status --barrier-id wave-1
 ```
+
+## 5. Plane-3 Ephemeral Pod Dispatch & Shift-Left RFC (`v0.6.0`)
+```bash
+# Shift-Left RFC Seam Check BEFORE parallel domain coding
+orca-kernel audit-plan --repo . --rfc-contract .orca-nextgen-state/contract.ir.json --out-dir .orca-nextgen-state/rfc
+
+# Compile attenuated Plane-3 Ephemeral Pod dispatch briefs for an entire wave
+orca-kernel dispatch-spec \
+  --repo . --db .orca-nextgen-state/base.facts.db \
+  --contract .orca-nextgen-state/contract.ir.json --wave 1 \
+  --domain llm-default --out-dir .orca-nextgen-state/dispatch-w1
+```

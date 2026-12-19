@@ -116,3 +116,57 @@ pub struct ReducedAuditReport {
     pub radar_findings_count: usize,
     pub markdown: String,
 }
+
+/// Single Risk-Weighted, Token-Budgeted Audit Batch assigned to one verifier worker/pod.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuditBatchPlan {
+    pub batch_id: String,
+    pub owner_role: String,
+    pub shard_ids: Vec<String>,
+    pub total_diff_lines: usize,
+    pub total_estimated_tokens: usize,
+    pub max_risk_score: u32,
+    pub max_risk_tier: RiskTier,
+}
+
+/// Complete Risk-Weighted Audit Execution Plan produced by `orca-kernel audit-plan --base --head`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuditExecutionPlan {
+    pub base_ref: String,
+    pub head_ref: String,
+    pub execution_mode: crate::execution::ExecutionMode,
+    pub recommended_parallelism: u32,
+    pub adaptive_timeout_secs: u64,
+    pub total_shards: usize,
+    pub high_risk_shards: usize,
+    pub total_estimated_tokens: usize,
+    pub batch_token_budget: usize,
+    pub batches: Vec<AuditBatchPlan>,
+    pub rationale: String,
+}
+
+/// Individual cross-tier seam or contract-readiness finding from Shift-Left RFC Review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfcSeamFinding {
+    pub code: String,
+    pub severity: crate::contract::FindingSeverity,
+    pub stage_id: String,
+    pub crate_name: String,
+    pub upstream_crate: Option<String>,
+    pub message: String,
+    pub remediation: String,
+}
+
+/// Shift-Left RFC Seam Check report produced by `orca-kernel audit-plan --rfc-contract <contract.ir.json>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RfcSeamReport {
+    pub contract_id: String,
+    pub contract_hash: String,
+    pub seam_ready: bool,
+    pub total_stages: usize,
+    pub cross_tier_edges: usize,
+    pub blocking_findings: usize,
+    pub advisory_findings: usize,
+    pub findings: Vec<RfcSeamFinding>,
+    pub markdown: String,
+}

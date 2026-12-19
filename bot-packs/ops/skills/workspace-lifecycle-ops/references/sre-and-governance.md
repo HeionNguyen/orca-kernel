@@ -37,4 +37,11 @@ orca-kernel schedule status --repo . --domain llm-default
 # Feed measured wave outcome & latency into durable closed-loop controller
 orca-kernel schedule feedback --repo . --domain llm-default --outcome clean --observed-ms 42000
 orca-kernel schedule feedback --repo . --domain llm-default --outcome quota_429
+
+# Active SRE closed-loop calibration directly from kernel.sqlite + otel.jsonl (`v0.6.0`)
+orca-kernel \
+  --ledger .orca-nextgen-state/kernel.sqlite \
+  --run-id <run-id> \
+  --trace .orca-nextgen-state/otel.jsonl \
+  calibrate --repo . --domain llm-default --apply --out .orca-nextgen-state/calibration.json
 ```

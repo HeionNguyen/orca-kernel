@@ -14,6 +14,7 @@
     "radar",
     "mint-receipt",
     "record-event",
+    "dispatch-spec",
     "slot"
   ]
 }

@@ -15,4 +15,6 @@ pub use mcp::{
     AdmitInput, CheckpointInput, EditInFrameInput, LensInput, OcapMcpHandler, OcapSocketServer,
     VerifyInput, connect_ocap_client,
 };
-pub use otel::{OtelTraceWriter, compute_scorecard, read_otel_spans};
+pub use otel::{
+    OtelTraceWriter, compute_calibration_profile, compute_scorecard, read_otel_spans,
+};

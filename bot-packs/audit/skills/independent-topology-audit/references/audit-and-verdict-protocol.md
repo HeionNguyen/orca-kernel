@@ -1,5 +1,19 @@
 # Audit & Verdict Protocol Reference (`@audit`)
 
+## 0. Shift-Left RFC Seam Check & Risk-Weighted Audit Plan (`v0.6.0`)
+```bash
+# Shift-Left RFC Seam Check BEFORE parallel domain implementation
+orca-kernel audit-plan \
+  --repo . --db .orca-nextgen-state/base.facts.db \
+  --rfc-contract .orca-nextgen-state/contract.ir.json \
+  --out-dir .orca-nextgen-state/rfc-check
+
+# Risk-Weighted, Token-Budgeted Audit Execution Plan + Shard Export
+orca-kernel audit-plan \
+  --repo . --base <base-sha> --head <head-sha> \
+  --domain llm-default --out-dir .orca-nextgen-state/audit-r1
+```
+
 ## 1. Policy-Driven Sharding & Global Seam Export
 `audit-shard` auto-discovers `<repo>/.orca/policy.toml` (or uses `--policy <path>`) and writes per-shard Markdown files, `shards.json`, and `summary.json` directly:
 ```bash

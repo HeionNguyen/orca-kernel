@@ -212,3 +212,46 @@ pub struct ContractSchedulePlan {
     pub shard_token_budget: usize,
     pub waves: Vec<WaveScheduleEntry>,
 }
+
+/// Ready-to-run `orca-kernel` lifecycle commands bound to a Plane-3 Ephemeral Pod.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PodCommandTemplates {
+    pub slot_provision: String,
+    pub radar_check: String,
+    pub mint_receipt: String,
+    pub barrier_settle: String,
+}
+
+/// Plane-3 Ephemeral CoW Pod Dispatch Specification (`Cap_pod ⊑ Cap_domain` + Push Capsule + Adaptive RTO).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PodDispatchSpec {
+    pub stage_id: String,
+    pub wave_index: u32,
+    pub crate_name: String,
+    pub tier_tag: String,
+    pub owner_role: String,
+    pub execution_mode: ExecutionMode,
+    pub adaptive_timeout_secs: u64,
+    pub slot_id: String,
+    pub attenuated_cap_token: crate::capability::CapToken,
+    pub capsule_lines: usize,
+    pub capsule_tokens: usize,
+    pub capsule_token_budget: usize,
+    pub elided_semantic_units: usize,
+    pub commands: PodCommandTemplates,
+    pub pod_prompt_markdown: String,
+}
+
+/// Wave-level Plane-3 dispatch bundle produced by `orca-kernel dispatch-spec`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaveDispatchBundle {
+    pub contract_id: String,
+    pub contract_hash: String,
+    pub wave_index: u32,
+    pub domain: String,
+    pub execution_mode: ExecutionMode,
+    pub recommended_parallelism: u32,
+    pub adaptive_rto_ms: u64,
+    pub rationale: String,
+    pub pods: Vec<PodDispatchSpec>,
+}

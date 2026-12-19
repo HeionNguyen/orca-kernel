@@ -4,22 +4,26 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use orca_contract::{compile_pod_dispatch_spec, compile_wave_dispatch_bundle};
 use orca_engine::{KernelEngine, plan_contract_schedule};
-use orca_intel::StackedFactStore;
+use orca_intel::{StackedFactStore, WorkspaceDag};
 use orca_kernel::botpacks::BotPackManifest;
 use orca_kernel::mcp::{OcapMcpHandler, OcapSocketServer};
-use orca_kernel::otel::OtelTraceWriter;
+use orca_kernel::otel::{OtelTraceWriter, compute_calibration_profile};
 use orca_substrate::{
     HermeticBuildEnv, SandboxMode, SandboxPolicy, SlotHandle, SlotManager, TreeSnapshot,
     commit_wave_transactional, extract_scoped_patch, run_sandboxed_command,
 };
 use orca_types::{
     AssuranceReceipt, AuditFinding, AuditShard, AuditShardKind, BarrierPolicy, BudgetPolicy,
-    CapToken, ContractIR, DEFAULT_HELD_OUT_PREFIX, DEFAULT_REPO_POLICY_TOML, FeedbackSignal,
-    InTotoLink, OracleEvidence, OrcaError, OrcaResult, ProvisionMethod, RiskTier, RoleKind,
-    ShardVerdict, ToolName, WorkspacePolicy, now_epoch_ms, sha256_str,
+    CapToken, ContractIR, DEFAULT_HELD_OUT_PREFIX, DEFAULT_REPO_POLICY_TOML, ExecutionMode,
+    FeedbackSignal, InTotoLink, OracleEvidence, OrcaError, OrcaResult, ProvisionMethod, RiskTier,
+    RoleKind, ShardVerdict, ToolName, WorkspacePolicy, now_epoch_ms, sha256_str,
 };
-use orca_verify::mint_in_toto_link;
+use orca_verify::{
+    build_audit_execution_plan, check_rfc_seams, mint_in_toto_link, parse_git_diff_u3_with_policy,
+    partition_directed_audit_shards_with_policy, scan_workspace_paths_with_policy,
+};
 use schemars::schema_for;
 use serde::Deserialize;
 
@@ -1029,4 +1033,245 @@ pub fn barrier_status_cli(
             "barrier status requires either `--barrier-id <id>` or `--run-id <run>`".to_string(),
         ))
     }
+}
+
+/// Runs `orca-kernel dispatch-spec` compiling attenuated Plane-3 Ephemeral Pod specs (by `--stage` or `--wave`).
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_spec_cli(
+    ledger: &Path,
+    run_id: &str,
+    repo: &Path,
+    db: &Path,
+    contract_path: &Path,
+    stage: Option<&str>,
+    wave: Option<u32>,
+    domain: &str,
+    policy: &WorkspacePolicy,
+    out_dir: Option<&Path>,
+) -> OrcaResult<serde_json::Value> {
+    if stage.is_none() && wave.is_none() {
+        return Err(OrcaError::Validation(
+            "dispatch-spec requires either `--stage <stage_id>` or `--wave <wave_index>`".to_string(),
+        ));
+    }
+    let contract: ContractIR = serde_json::from_str(&fs::read_to_string(contract_path)?)?;
+    let dag = WorkspaceDag::load_from_cargo_metadata(repo)?;
+    let store = StackedFactStore::open_base(repo, db)?;
+    let engine = KernelEngine::open(ledger)?;
+    let snap = engine.get_scheduler_domain_state(domain, &policy.budgets)?;
+    let plan = plan_contract_schedule(&contract, &snap, &policy.budgets, None);
+
+    if let Some(wave_idx) = wave {
+        let wave_entry = plan
+            .waves
+            .iter()
+            .find(|w| w.wave_index == wave_idx)
+            .ok_or_else(|| {
+                OrcaError::NotFound(format!(
+                    "wave {wave_idx} not found in contract '{}'",
+                    contract.contract_id
+                ))
+            })?;
+        let bundle = compile_wave_dispatch_bundle(
+            run_id,
+            &contract,
+            wave_entry,
+            &store,
+            Some(&dag),
+            policy,
+            &snap,
+        )?;
+        if let Some(dir) = out_dir {
+            fs::create_dir_all(dir)?;
+            let mut written = Vec::with_capacity(bundle.pods.len());
+            for pod in &bundle.pods {
+                let safe = sanitize_filename(&pod.stage_id);
+                let md_path = dir.join(format!("{safe}.dispatch.md"));
+                let json_path = dir.join(format!("{safe}.dispatch.json"));
+                fs::write(&md_path, &pod.pod_prompt_markdown)?;
+                fs::write(&json_path, serde_json::to_vec_pretty(pod)?)?;
+                written.push(serde_json::json!({
+                    "stage_id": pod.stage_id,
+                    "owner_role": pod.owner_role,
+                    "slot_id": pod.slot_id,
+                    "execution_mode": pod.execution_mode,
+                    "adaptive_timeout_secs": pod.adaptive_timeout_secs,
+                    "token_id": pod.attenuated_cap_token.token_id,
+                    "markdown_path": md_path.display().to_string(),
+                    "json_path": json_path.display().to_string(),
+                }));
+            }
+            let bundle_path = dir.join(format!("wave-{wave_idx}.bundle.json"));
+            fs::write(&bundle_path, serde_json::to_vec_pretty(&bundle)?)?;
+            return Ok(serde_json::json!({
+                "out_dir": dir.display().to_string(),
+                "bundle_path": bundle_path.display().to_string(),
+                "wave_index": bundle.wave_index,
+                "execution_mode": bundle.execution_mode,
+                "recommended_parallelism": bundle.recommended_parallelism,
+                "adaptive_rto_ms": bundle.adaptive_rto_ms,
+                "pod_count": bundle.pods.len(),
+                "pods": written,
+            }));
+        }
+        return Ok(serde_json::to_value(&bundle)?);
+    }
+
+    let sid = stage.ok_or_else(|| OrcaError::Validation("missing --stage".to_string()))?;
+    let st = contract
+        .stages
+        .iter()
+        .find(|s| s.stage_id == sid)
+        .ok_or_else(|| {
+            OrcaError::NotFound(format!(
+                "stage '{sid}' not found in contract '{}'",
+                contract.contract_id
+            ))
+        })?;
+    let mode = plan
+        .waves
+        .iter()
+        .find(|w| w.wave_index == st.wave_index)
+        .map(|w| w.execution_mode)
+        .unwrap_or(ExecutionMode::Inline);
+    let spec = compile_pod_dispatch_spec(run_id, &contract, st, &store, Some(&dag), policy, &snap, mode)?;
+    if let Some(dir) = out_dir {
+        fs::create_dir_all(dir)?;
+        let safe = sanitize_filename(&spec.stage_id);
+        let md_path = dir.join(format!("{safe}.dispatch.md"));
+        let json_path = dir.join(format!("{safe}.dispatch.json"));
+        fs::write(&md_path, &spec.pod_prompt_markdown)?;
+        fs::write(&json_path, serde_json::to_vec_pretty(&spec)?)?;
+        return Ok(serde_json::json!({
+            "out_dir": dir.display().to_string(),
+            "stage_id": spec.stage_id,
+            "owner_role": spec.owner_role,
+            "execution_mode": spec.execution_mode,
+            "adaptive_timeout_secs": spec.adaptive_timeout_secs,
+            "slot_id": spec.slot_id,
+            "token_id": spec.attenuated_cap_token.token_id,
+            "markdown_path": md_path.display().to_string(),
+            "json_path": json_path.display().to_string(),
+        }));
+    }
+    Ok(serde_json::to_value(&spec)?)
+}
+
+/// Runs `orca-kernel audit-plan` in either Shift-Left RFC Seam Check mode (`--rfc-contract`)
+/// or Risk-Weighted Audit Batching mode (`--base <sha> --head <sha>`).
+#[allow(clippy::too_many_arguments)]
+pub fn audit_plan_cli(
+    ledger: &Path,
+    repo: &Path,
+    db: Option<&Path>,
+    rfc_contract: Option<&Path>,
+    base: Option<&str>,
+    head: &str,
+    domain: &str,
+    policy: &WorkspacePolicy,
+    out_dir: Option<&Path>,
+) -> OrcaResult<serde_json::Value> {
+    if let Some(rfc_path) = rfc_contract {
+        let contract: ContractIR = serde_json::from_str(&fs::read_to_string(rfc_path)?)?;
+        let dag = WorkspaceDag::load_from_cargo_metadata(repo)?;
+        let store = match db {
+            Some(p) if p.is_file() => Some(StackedFactStore::open_base(repo, p)?),
+            _ => None,
+        };
+        let report = check_rfc_seams(&contract, &dag, policy, store.as_ref());
+        if let Some(dir) = out_dir {
+            fs::create_dir_all(dir)?;
+            fs::write(dir.join("rfc-seam-report.json"), serde_json::to_vec_pretty(&report)?)?;
+            fs::write(dir.join("rfc-seam-report.md"), &report.markdown)?;
+        }
+        let val = serde_json::to_value(&report)?;
+        if !report.seam_ready {
+            println!("{}", serde_json::to_string_pretty(&val)?);
+            return Err(OrcaError::Verification(format!(
+                "Shift-Left RFC seam check found {} blocking finding(s)",
+                report.blocking_findings
+            )));
+        }
+        return Ok(val);
+    }
+
+    let base_ref = base.ok_or_else(|| {
+        OrcaError::Validation(
+            "audit-plan requires either `--rfc-contract <contract.ir.json>` or `--base <sha>`"
+                .to_string(),
+        )
+    })?;
+    let files = parse_git_diff_u3_with_policy(repo, base_ref, head, &policy.topology)?;
+    let rels: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
+    let radar = scan_workspace_paths_with_policy(repo, &rels, &policy.radar)?;
+    let store = match db {
+        Some(p) if p.is_file() => Some(StackedFactStore::open_base(repo, p)?),
+        _ => None,
+    };
+    let shards = partition_directed_audit_shards_with_policy(
+        &files,
+        None,
+        None,
+        &radar,
+        store.as_ref(),
+        policy,
+        None,
+    );
+    let engine = KernelEngine::open(ledger)?;
+    let snap = engine.get_scheduler_domain_state(domain, &policy.budgets)?;
+    let plan = build_audit_execution_plan(base_ref, head, &shards, &snap, &policy.budgets);
+
+    if let Some(dir) = out_dir {
+        let shard_summary = write_audit_shard_dir(dir, &shards)?;
+        let plan_path = dir.join("audit-plan.json");
+        fs::write(&plan_path, serde_json::to_vec_pretty(&plan)?)?;
+        return Ok(serde_json::json!({
+            "out_dir": dir.display().to_string(),
+            "audit_plan_path": plan_path.display().to_string(),
+            "plan": plan,
+            "shard_summary": shard_summary,
+        }));
+    }
+    Ok(serde_json::to_value(&plan)?)
+}
+
+/// Runs `orca-kernel calibrate` computing Active SRE SLO telemetry and optionally closing the AIMD/RTO feedback loop.
+#[allow(clippy::too_many_arguments)]
+pub fn calibrate_cli(
+    ledger: &Path,
+    run_id: &str,
+    trace: Option<&Path>,
+    domain: &str,
+    budgets: &BudgetPolicy,
+    apply: bool,
+    format: &str,
+    out: Option<&Path>,
+) -> OrcaResult<String> {
+    let engine = KernelEngine::open(ledger)?;
+    let profile = compute_calibration_profile(run_id, domain, &engine, trace, budgets, apply)?;
+    if let Some(p) = out {
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(p, serde_json::to_vec_pretty(&profile)?)?;
+    }
+    if format == "markdown" {
+        Ok(profile.markdown_summary)
+    } else {
+        Ok(serde_json::to_string_pretty(&profile)?)
+    }
+}
+
+fn sanitize_filename(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }

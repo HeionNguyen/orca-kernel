@@ -15,6 +15,7 @@
     "tier-c",
     "mint-receipt",
     "record-event",
+    "dispatch-spec",
     "slot"
   ]
 }

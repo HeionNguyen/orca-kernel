@@ -10,8 +10,9 @@ pub mod receipt;
 pub mod telemetry;
 
 pub use audit::{
-    AuditFileDiff, AuditShard, AuditShardKind, FileRiskProfile, MAX_AUDIT_SHARD_DIFF_LINES,
-    MAX_AUDIT_SHARD_RENDERED_LINES, ReducedAuditReport, RiskTier, ShardVerdict, ShipVerdict,
+    AuditBatchPlan, AuditExecutionPlan, AuditFileDiff, AuditShard, AuditShardKind,
+    FileRiskProfile, MAX_AUDIT_SHARD_DIFF_LINES, MAX_AUDIT_SHARD_RENDERED_LINES,
+    ReducedAuditReport, RfcSeamFinding, RfcSeamReport, RiskTier, ShardVerdict, ShipVerdict,
 };
 pub use capability::{
     AttenuationRequest, CapToken, CapabilityArchetype, DEFAULT_HELD_OUT_PREFIX, RoleKind, ToolName,
@@ -24,8 +25,8 @@ pub use error::{OrcaError, OrcaResult};
 pub use execution::{
     AdaptiveRtoState, BarrierPolicy, BarrierRecord, BarrierStatus, CapacityDomainState,
     ContractSchedulePlan, EventRecord, ExecutionMode, FaultClass, FeedbackSignal, HumanGateRecord,
-    HumanGateStatus, SchedulerDomainSnapshot, SettlementOutcome, TaskRecord, TaskStatus,
-    WaveScheduleEntry,
+    HumanGateStatus, PodCommandTemplates, PodDispatchSpec, SchedulerDomainSnapshot,
+    SettlementOutcome, TaskRecord, TaskStatus, WaveDispatchBundle, WaveScheduleEntry,
 };
 pub use hash::{
     hex_encode, normalize_rel_path, now_epoch_ms, path_is_within, paths_overlap, sha256_hex,
@@ -47,7 +48,7 @@ pub use receipt::{
     ObligationProof, OracleEvidence, OracleTier, OracleVisibility, ProvisionMethod, RadarClass,
     RadarFinding,
 };
-pub use telemetry::{OtelSpan, RunScorecard};
+pub use telemetry::{CalibrationProfile, OtelSpan, RunScorecard, SloStatus};
 
 #[cfg(test)]
 mod tests {

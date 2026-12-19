@@ -51,3 +51,36 @@ pub struct RunScorecard {
     pub crash_count: u64,
     pub markdown_summary: String,
 }
+
+/// Active SRE Service-Level Objective health status derived from `kernel.sqlite` + `otel.jsonl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SloStatus {
+    Healthy,
+    Degraded,
+    Critical,
+}
+
+/// Closed-loop Active SRE Calibration Profile computed by `orca-kernel calibrate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CalibrationProfile {
+    pub run_id: String,
+    pub domain: String,
+    pub slo_status: SloStatus,
+    pub event_chain_valid: bool,
+    pub total_spans: u64,
+    pub tool_adherence_bps: u32,
+    pub error_rate_bps: u32,
+    pub p50_span_ms: u64,
+    pub p95_span_ms: u64,
+    pub quota_429_events: u64,
+    pub raw_fallback_calls: u64,
+    pub capsule_truncation_events: u64,
+    pub recommended_signal: crate::execution::FeedbackSignal,
+    pub recommended_observed_ms: Option<u64>,
+    pub resulting_aimd_cap: u32,
+    pub resulting_rto_ms: u64,
+    pub applied_to_ledger: bool,
+    pub sre_findings: Vec<String>,
+    pub markdown_summary: String,
+}
