@@ -1,4 +1,5 @@
 pub mod audit;
+pub mod autonomy;
 pub mod capability;
 pub mod contract;
 pub mod error;
@@ -14,6 +15,11 @@ pub use audit::{
     AuditBatchPlan, AuditExecutionPlan, AuditFileDiff, AuditShard, AuditShardKind,
     FileRiskProfile, MAX_AUDIT_SHARD_DIFF_LINES, MAX_AUDIT_SHARD_RENDERED_LINES,
     ReducedAuditReport, RfcSeamFinding, RfcSeamReport, RiskTier, ShardVerdict, ShipVerdict,
+};
+pub use autonomy::{
+    DeliveryEvidence, DeliveryResult, DeliverySagaRecord, DeliverySagaState, GcReport, GcTier,
+    NextActionDirective, NextActionKind, RunFsmRecord, RunFsmState, SlotLeaseRecord,
+    SlotLeaseStatus,
 };
 pub use capability::{
     AttenuationRequest, CapToken, CapabilityArchetype, DEFAULT_HELD_OUT_PREFIX, RoleKind, ToolName,

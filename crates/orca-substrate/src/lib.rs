@@ -1,6 +1,8 @@
 pub mod build_env;
 pub mod commit;
 pub mod cow;
+pub mod gc;
+pub mod git_delivery;
 pub mod sandbox;
 pub mod snapshot;
 
@@ -10,6 +12,12 @@ pub use commit::{
     verify_footprint_containment,
 };
 pub use cow::{SlotHandle, SlotManager};
+pub use gc::run_garbage_collection;
+pub use git_delivery::{
+    assert_not_protected_branch, check_github_pr_ci, compute_delivery_action_hash, merge_github_pr,
+    prepare_local_delivery_branch, push_delivery_branch, render_delivery_branch_name,
+    render_provenance_commit_message, render_verification_dossier, sync_github_pr,
+};
 pub use sandbox::{
     SandboxExecOutput, SandboxMode, SandboxPolicy, detect_kernel_confinement,
     generate_macos_sbpl_profile, generate_macos_sbpl_profile_with_extras, run_sandboxed_command,

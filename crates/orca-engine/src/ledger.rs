@@ -99,9 +99,51 @@ CREATE TABLE IF NOT EXISTS human_gates (
     decided_at_ms   INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS run_fsm (
+    run_id            TEXT PRIMARY KEY,
+    intent            TEXT NOT NULL,
+    state             TEXT NOT NULL DEFAULT 'idle',
+    current_wave      INTEGER NOT NULL DEFAULT 0,
+    total_waves       INTEGER NOT NULL DEFAULT 0,
+    current_round     INTEGER NOT NULL DEFAULT 1,
+    contract_path     TEXT,
+    active_barrier_id TEXT,
+    pending_gate_id   TEXT,
+    last_error        TEXT,
+    updated_at_ms     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS slot_leases (
+    slot_id             TEXT PRIMARY KEY,
+    run_id              TEXT NOT NULL,
+    wave_index          INTEGER NOT NULL DEFAULT 0,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at_ms       INTEGER NOT NULL,
+    lease_expires_at_ms INTEGER NOT NULL,
+    reclaimed_at_ms     INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS delivery_sagas (
+    saga_id         TEXT PRIMARY KEY,
+    run_id          TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    branch_name     TEXT NOT NULL,
+    base_branch     TEXT NOT NULL,
+    target_remote   TEXT NOT NULL,
+    commit_sha      TEXT,
+    pr_url          TEXT,
+    pr_number       INTEGER,
+    state           TEXT NOT NULL DEFAULT 'pending',
+    action_hash     TEXT NOT NULL,
+    human_gate_id   TEXT,
+    updated_at_ms   INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_ready ON tasks(status, domain, priority DESC, next_eligible_at_ms ASC);
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_barriers_run ON barriers(run_id, wave_index);
+CREATE INDEX IF NOT EXISTS idx_slot_leases_status ON slot_leases(status, lease_expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_delivery_sagas_run ON delivery_sagas(run_id);
 "#;
 
 /// Summary returned by `KernelEngine::recover_from_ledger` after process startup or crash replay.
@@ -155,7 +197,7 @@ impl KernelEngine {
         })
     }
 
-    fn lock_conn(&self) -> OrcaResult<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn lock_conn(&self) -> OrcaResult<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| OrcaError::Ledger("kernel ledger mutex poisoned".to_string()))
@@ -1488,7 +1530,7 @@ fn advance_barrier_tx(
     }
 }
 
-fn append_event_tx(
+pub(crate) fn append_event_tx(
     tx: &Transaction<'_>,
     run_id: &str,
     event_type: &str,
@@ -1688,7 +1730,7 @@ fn parse_human_gate_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HumanGateReco
     })
 }
 
-fn map_sql_err(err: rusqlite::Error) -> OrcaError {
+pub(crate) fn map_sql_err(err: rusqlite::Error) -> OrcaError {
     OrcaError::Ledger(err.to_string())
 }
 

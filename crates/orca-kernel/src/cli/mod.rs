@@ -1,3 +1,4 @@
+pub mod autonomy;
 pub mod contract;
 pub mod intel;
 pub mod runtime;
@@ -12,6 +13,7 @@ use orca_types::{OrcaError, OrcaResult, now_epoch_ms};
 
 use crate::cli_ops::CliTelemetry;
 
+pub use autonomy::{DeliverCommands, RunCommands};
 pub use runtime::{BarrierCommands, PolicyCommands, ScheduleCommands, SlotCommands};
 
 pub const DEFAULT_LEDGER_PATH: &str = ".orca-nextgen-state/kernel.sqlite";
@@ -43,7 +45,30 @@ pub struct Cli {
 pub enum Commands {
     /// Initialize a durable SQLite WAL kernel ledger at `--ledger` (and register `--run-id` if set).
     Init,
-    /// Manage declarative Policy-as-Data manifests (`init`, `schema`, and upcoming triangulation commands).
+    /// Zero-boilerplate deterministic Mealy Run Controller (`start`, `next`, `advance`, `status`).
+    Run {
+        #[command(subcommand)]
+        action: RunCommands,
+    },
+    /// Local-first Git & capability-gated GitHub Delivery Saga (`prepare`, `publish`, `approve-gate`, `status`).
+    Deliver {
+        #[command(subcommand)]
+        action: DeliverCommands,
+    },
+    /// 3-Tier Lease-Based Garbage Collector (`safe` | `retention` | `destructive` with Human Gate).
+    Gc {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = ".orca-nextgen-state")]
+        state_dir: PathBuf,
+        /// GC tier: `safe` (default), `retention`, or `destructive` (requires approved Human Gate).
+        #[arg(long, default_value = "safe")]
+        tier: String,
+        /// Approved Human Gate ID (required only for `--tier destructive`).
+        #[arg(long)]
+        gate_id: Option<String>,
+    },
+    /// Manage declarative Policy-as-Data manifests (`init`, `schema`, `extract-facts`, `reconcile`, `lock`, `check`).
     Policy {
         #[command(subcommand)]
         action: PolicyCommands,
@@ -403,6 +428,9 @@ pub fn require_run_id(run_id: Option<String>) -> OrcaResult<String> {
 fn command_tag(cmd: &Commands) -> &'static str {
     match cmd {
         Commands::Init => "init",
+        Commands::Run { .. } => "run",
+        Commands::Deliver { .. } => "deliver",
+        Commands::Gc { .. } => "gc",
         Commands::Policy { .. } => "policy",
         Commands::InitPolicy { .. } => "init-policy",
         Commands::Dag { .. } => "dag",
@@ -439,6 +467,9 @@ fn should_auto_record(cmd: &Commands) -> bool {
     !matches!(
         cmd,
         Commands::Init
+            | Commands::Run { .. }
+            | Commands::Deliver { .. }
+            | Commands::Gc { .. }
             | Commands::VerifyLedger
             | Commands::Recover
             | Commands::Scorecard { .. }
@@ -453,6 +484,26 @@ fn should_auto_record(cmd: &Commands) -> bool {
 fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
     match cli.command {
         Commands::Init => runtime::handle_init(cli.ledger, cli.run_id),
+        Commands::Run { action } => {
+            autonomy::handle_run(action, cli.ledger, cli.run_id, cli.policy.as_deref())
+        }
+        Commands::Deliver { action } => {
+            autonomy::handle_deliver(action, cli.ledger, cli.run_id, cli.policy.as_deref())
+        }
+        Commands::Gc {
+            repo,
+            state_dir,
+            tier,
+            gate_id,
+        } => autonomy::handle_gc(
+            &repo,
+            &state_dir,
+            &tier,
+            gate_id.as_deref(),
+            cli.ledger,
+            cli.trace.as_deref(),
+            cli.policy.as_deref(),
+        ),
         Commands::Policy { action } => runtime::handle_policy(action, cli.policy.as_deref()),
         Commands::InitPolicy {
             repo,
@@ -621,7 +672,9 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             contract,
             workspace,
         } => verify::handle_verify_receipt(&receipt, &contract, &workspace),
-        Commands::Slot { action } => runtime::handle_slot(action),
+        Commands::Slot { action } => {
+            runtime::handle_slot(action, cli.ledger, cli.run_id, cli.policy.as_deref())
+        }
         Commands::ServeMcp {
             socket,
             repo,

@@ -9,12 +9,16 @@
   "requires_human_gate": true,
   "irreversible_effects": [
     "slot_purge_target_cache",
-    "ledger_compaction"
+    "ledger_compaction",
+    "github_remote_push",
+    "github_pr_merge"
   ],
   "allowed_mcp_tools": ["lens", "checkpoint"],
   "cli_subcommands": [
     "policy",
     "init-policy",
+    "deliver",
+    "gc",
     "verify-ledger",
     "recover",
     "scorecard",

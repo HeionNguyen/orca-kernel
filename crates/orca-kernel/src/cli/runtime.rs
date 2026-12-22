@@ -8,7 +8,8 @@ use orca_intel::extract_rust_workspace_facts;
 use orca_kernel::botpacks::validate_bot_packs_with_policy;
 use orca_kernel::otel::compute_scorecard;
 use orca_types::{
-    DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, OrcaError, OrcaResult, WorkspacePolicy,
+    DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, OrcaError, OrcaResult, SlotLeaseStatus,
+    WorkspacePolicy,
 };
 use orca_verify::{
     build_policy_lockfile, check_policy_drift, reconcile_policy_against_rust_facts,
@@ -325,13 +326,29 @@ pub fn handle_schema(kind: &str, example: bool) -> OrcaResult<()> {
     Ok(())
 }
 
-pub fn handle_slot(action: SlotCommands) -> OrcaResult<()> {
+pub fn handle_slot(
+    action: SlotCommands,
+    ledger_opt: Option<PathBuf>,
+    run_id_opt: Option<String>,
+    explicit_policy: Option<&Path>,
+) -> OrcaResult<()> {
     let out = match action {
         SlotCommands::Provision {
             state_dir,
             slot_id,
             repo,
-        } => slot_provision(&state_dir, &slot_id, &repo)?,
+        } => {
+            let res = slot_provision(&state_dir, &slot_id, &repo)?;
+            if let Some(ledger) = ledger_opt.as_deref()
+                && let Ok(engine) = KernelEngine::open(ledger)
+            {
+                let (pol, _) = WorkspacePolicy::load_for_repo(&repo, explicit_policy)
+                    .unwrap_or_else(|_| (WorkspacePolicy::neutral_default(), None));
+                let rid = run_id_opt.as_deref().unwrap_or("default-run");
+                let _ = engine.register_slot_lease(&slot_id, rid, 0, pol.gc.slot_lease_ttl_mins);
+            }
+            res
+        }
         SlotCommands::Exec {
             state_dir,
             slot_id,
@@ -355,13 +372,35 @@ pub fn handle_slot(action: SlotCommands) -> OrcaResult<()> {
             state_dir,
             repo,
             manifest,
-        } => slot_commit(&state_dir, &repo, &manifest)?,
+        } => {
+            let res = slot_commit(&state_dir, &repo, &manifest)?;
+            if let Some(ledger) = ledger_opt.as_deref()
+                && let Ok(engine) = KernelEngine::open(ledger)
+                && let Ok(raw) = fs::read_to_string(&manifest)
+                && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw)
+            {
+                for item in arr {
+                    if let Some(sid) = item["slot_id"].as_str() {
+                        let _ = engine.mark_slot_lease_status(sid, SlotLeaseStatus::Committed);
+                    }
+                }
+            }
+            res
+        }
         SlotCommands::List { state_dir } => slot_list(&state_dir)?,
         SlotCommands::Cleanup {
             state_dir,
             slot_id,
             purge_target,
-        } => slot_cleanup(&state_dir, &slot_id, purge_target)?,
+        } => {
+            let res = slot_cleanup(&state_dir, &slot_id, purge_target)?;
+            if let Some(ledger) = ledger_opt.as_deref()
+                && let Ok(engine) = KernelEngine::open(ledger)
+            {
+                let _ = engine.mark_slot_lease_status(&slot_id, SlotLeaseStatus::Reclaimed);
+            }
+            res
+        }
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())

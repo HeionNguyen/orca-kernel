@@ -1,0 +1,268 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Deterministic Mealy Run State Machine states persisted in `kernel.sqlite` (`run_fsm`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunFsmState {
+    Idle,
+    Bootstrapped,
+    ContractCompiled,
+    RfcVerified,
+    WaveDispatched,
+    WaveSettled,
+    Auditing,
+    QuotientFix,
+    Admitted,
+    Delivered,
+    Cleaned,
+    PausedForHuman,
+    Aborted,
+}
+
+impl RunFsmState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Bootstrapped => "bootstrapped",
+            Self::ContractCompiled => "contract_compiled",
+            Self::RfcVerified => "rfc_verified",
+            Self::WaveDispatched => "wave_dispatched",
+            Self::WaveSettled => "wave_settled",
+            Self::Auditing => "auditing",
+            Self::QuotientFix => "quotient_fix",
+            Self::Admitted => "admitted",
+            Self::Delivered => "delivered",
+            Self::Cleaned => "cleaned",
+            Self::PausedForHuman => "paused_for_human",
+            Self::Aborted => "aborted",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "idle" => Some(Self::Idle),
+            "bootstrapped" => Some(Self::Bootstrapped),
+            "contract_compiled" => Some(Self::ContractCompiled),
+            "rfc_verified" => Some(Self::RfcVerified),
+            "wave_dispatched" => Some(Self::WaveDispatched),
+            "wave_settled" => Some(Self::WaveSettled),
+            "auditing" => Some(Self::Auditing),
+            "quotient_fix" => Some(Self::QuotientFix),
+            "admitted" => Some(Self::Admitted),
+            "delivered" => Some(Self::Delivered),
+            "cleaned" => Some(Self::Cleaned),
+            "paused_for_human" => Some(Self::PausedForHuman),
+            "aborted" => Some(Self::Aborted),
+            _ => None,
+        }
+    }
+}
+
+/// Action kind emitted by the Mealy output function $\lambda(s)$ (`orca-kernel run next`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NextActionKind {
+    RunKernelCommand,
+    DispatchRole,
+    AwaitBarrier,
+    AwaitHumanGate,
+    Complete,
+    Abort,
+}
+
+/// Durable Mealy Run FSM record persisted in `kernel.sqlite` (`run_fsm`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunFsmRecord {
+    pub run_id: String,
+    pub intent: String,
+    pub state: RunFsmState,
+    pub current_wave: u32,
+    pub total_waves: u32,
+    pub current_round: u32,
+    pub contract_path: Option<String>,
+    pub active_barrier_id: Option<String>,
+    pub pending_gate_id: Option<String>,
+    pub last_error: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Deterministic next-step directive returned by `orca-kernel run next` (Zero-Boilerplate Prompting).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NextActionDirective {
+    pub run_id: String,
+    pub intent: String,
+    pub current_state: RunFsmState,
+    pub action_kind: NextActionKind,
+    pub target_role: String,
+    pub suggested_commands: Vec<String>,
+    pub context_refs: Vec<String>,
+    pub postcondition: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_drift_warning: Option<String>,
+}
+
+/// Idempotent Delivery Saga lifecycle state persisted in `kernel.sqlite` (`delivery_sagas`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliverySagaState {
+    Pending,
+    BranchCommitted,
+    BranchPushed,
+    PrSynced,
+    CiVerified,
+    Merged,
+    Blocked,
+}
+
+impl DeliverySagaState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::BranchCommitted => "branch_committed",
+            Self::BranchPushed => "branch_pushed",
+            Self::PrSynced => "pr_synced",
+            Self::CiVerified => "ci_verified",
+            Self::Merged => "merged",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "pending" => Some(Self::Pending),
+            "branch_committed" => Some(Self::BranchCommitted),
+            "branch_pushed" => Some(Self::BranchPushed),
+            "pr_synced" => Some(Self::PrSynced),
+            "ci_verified" => Some(Self::CiVerified),
+            "merged" => Some(Self::Merged),
+            "blocked" => Some(Self::Blocked),
+            _ => None,
+        }
+    }
+}
+
+/// Cryptographic & engineering evidence bundled into Conventional Commit trailers and PR Verification Dossier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeliveryEvidence {
+    pub run_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    pub contract_hash: String,
+    #[serde(default)]
+    pub policy_hash: String,
+    pub in_toto_chain_hash: String,
+    /// Must be `"approved"` with `p0_count == 0` before `deliver publish` allows remote push/PR.
+    pub audit_verdict: String,
+    #[serde(default)]
+    pub p0_count: u32,
+    #[serde(default)]
+    pub p1_count: u32,
+    #[serde(default)]
+    pub touched_crates: Vec<String>,
+    #[serde(default)]
+    pub convergence_trace: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub otel_summary: Option<String>,
+}
+
+/// Durable Delivery Saga row persisted in `kernel.sqlite` (`delivery_sagas`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeliverySagaRecord {
+    pub saga_id: String,
+    pub run_id: String,
+    pub idempotency_key: String,
+    pub branch_name: String,
+    pub base_branch: String,
+    pub target_remote: String,
+    pub commit_sha: Option<String>,
+    pub pr_url: Option<String>,
+    pub pr_number: Option<u64>,
+    pub state: DeliverySagaState,
+    pub action_hash: String,
+    pub human_gate_id: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Structured output returned by `orca-kernel deliver prepare` and `orca-kernel deliver publish`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeliveryResult {
+    pub saga: DeliverySagaRecord,
+    pub commit_message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dossier_markdown: Option<String>,
+    pub pushed: bool,
+    pub pr_created_or_updated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_passed: Option<bool>,
+    pub merged: bool,
+}
+
+/// Lease lifecycle state of a CoW shadow slot (`slot_leases`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotLeaseStatus {
+    Active,
+    Committed,
+    Aborted,
+    Reclaimed,
+}
+
+impl SlotLeaseStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Committed => "committed",
+            Self::Aborted => "aborted",
+            Self::Reclaimed => "reclaimed",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "active" => Some(Self::Active),
+            "committed" => Some(Self::Committed),
+            "aborted" => Some(Self::Aborted),
+            "reclaimed" => Some(Self::Reclaimed),
+            _ => None,
+        }
+    }
+}
+
+/// Durable CoW slot lease row persisted in `kernel.sqlite` (`slot_leases`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SlotLeaseRecord {
+    pub slot_id: String,
+    pub run_id: String,
+    pub wave_index: u32,
+    pub status: SlotLeaseStatus,
+    pub created_at_ms: i64,
+    pub lease_expires_at_ms: i64,
+    pub reclaimed_at_ms: Option<i64>,
+}
+
+/// 3-Tier Lease-Based Garbage Collection tier (`orca-kernel gc --tier ...`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GcTier {
+    /// Safe reversible sweep: reclaims committed/aborted/expired slots & tmp; preserves warm Cargo targets & ledger.
+    Safe,
+    /// Policy retention sweep: Safe + rotates oversized `otel.jsonl` + LRU-evicts `targets/` above `target_cache_max_gb`.
+    Retention,
+    /// Destructive purge (`--tier destructive`): purges all non-active `targets/` Cargo caches (requires Human Gate).
+    Destructive,
+}
+
+/// Structured report emitted by `orca-kernel gc`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GcReport {
+    pub tier: GcTier,
+    pub reclaimed_slots: Vec<String>,
+    pub reclaimed_tmp_dirs: Vec<String>,
+    pub reclaimed_targets: Vec<String>,
+    pub rotated_traces: Vec<String>,
+    pub preserved_targets: Vec<String>,
+    pub skipped_active_slots: Vec<String>,
+    pub bytes_reclaimed: u64,
+}
