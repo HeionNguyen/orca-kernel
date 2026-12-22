@@ -46,7 +46,10 @@ fn synthetic_file_diff(rel_path: &str, crate_name: &str, tier_tag: &str, changed
 
 #[test]
 fn m2_gate_1_slice10_audit_sharder_reduces_28258l_peak_below_2000l() -> OrcaResult<()> {
-    let isor_policy = WorkspacePolicy::rust_desktop_audio_preset("isor-studio");
+    let policy_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("examples/isor-studio.policy.toml");
+    let isor_policy = WorkspacePolicy::load_from_path(&policy_path)?;
 
     // Part A: Replay the EXACT Slice 10 multi-crate diff volume that collapsed into 28,258L in v1.4.0!
     // Backend: 6 crates totaling 15,786L; UI: 3 crates totaling 2,749L; Glue: isor-app 1,294L.
@@ -167,7 +170,10 @@ fn m2_gate_1_slice10_audit_sharder_reduces_28258l_peak_below_2000l() -> OrcaResu
 
 #[test]
 fn m2_gate_2_slice10_2p0_7p1_radar_reducer_and_quotient_fix_loop() -> OrcaResult<()> {
-    let isor_policy = WorkspacePolicy::rust_desktop_audio_preset("isor-studio");
+    let policy_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("examples/isor-studio.policy.toml");
+    let isor_policy = WorkspacePolicy::load_from_path(&policy_path)?;
 
     // 1. 0-Token Static Radar mechanically catches Slice 10 P0-1, P0-2, P1-5, and P0 security/layer faults via Policy-as-Data!
     let p0_1_src = r#"
@@ -183,7 +189,7 @@ pub fn process_block(&self) {
         &isor_policy.radar,
     );
     assert!(r1.iter().any(|h| h.rule_id == "RADAR-RT-FETCH-ADD-CLAIM"));
-    assert!(r1.iter().any(|h| h.rule_id == "RADAR-SHM-ALIAS"));
+    assert!(r1.iter().any(|h| h.rule_id == "RADAR-UNSAFE-MUT-ALIAS"));
 
     let p0_2_src = r#"
 pub fn detach_worker_reference_locked(&mut self) {

@@ -320,6 +320,15 @@ pub struct WorkspaceCrateNode {
     pub manifest_rel: String,
     pub root_rel: String,
     pub internal_deps: Vec<String>,
+    /// Non-dev external crates declared in this member's `Cargo.toml` (for DAG boundary verification).
+    #[serde(default)]
+    pub external_deps: Vec<String>,
+    /// True if this crate defines at least one `bin` target (`src/main.rs` or `[[bin]]`).
+    #[serde(default)]
+    pub has_bin_target: bool,
+    /// True if this crate defines a `lib` or `proc-macro` target.
+    #[serde(default)]
+    pub has_lib_target: bool,
     pub topo_tier: u32,
 }
 

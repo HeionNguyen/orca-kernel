@@ -17,8 +17,8 @@ pub use formal::{
 pub use oracles::{TierToolProbe, probe_advanced_oracle_tools, run_diff_scoped_mutation_test};
 pub use planner::{build_audit_execution_plan, check_rfc_seams};
 pub use radar::{
-    scan_source_for_radar, scan_source_with_policy, scan_workspace_paths_for_radar,
-    scan_workspace_paths_with_policy,
+    scan_cargo_dag_boundaries, scan_source_for_radar, scan_source_with_policy,
+    scan_workspace_paths_for_radar, scan_workspace_paths_with_policy,
 };
 pub use reducer::reduce_audit_verdicts;
 pub use runner::DetachedActivityRunner;

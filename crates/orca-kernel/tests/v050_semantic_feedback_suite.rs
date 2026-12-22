@@ -206,12 +206,14 @@ fn v050_gate_2_risk_weighted_audit_scoring_and_atomic_hunk_pull_handles() -> Orc
         path_patterns: vec![],
         tier_tag: "realtime".into(),
         owner_role: "rt-team".into(),
+        provenance: None,
     });
     split_policy.topology.rules.push(orca_types::TopologyRule {
         crate_patterns: vec!["util".into()],
         path_patterns: vec![],
         tier_tag: "helpers".into(),
         owner_role: "util-team".into(),
+        provenance: None,
     });
 
     let shards = partition_directed_audit_shards_with_policy(

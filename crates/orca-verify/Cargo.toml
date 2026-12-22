@@ -11,6 +11,7 @@ workspace = true
 orca-types.workspace = true
 orca-substrate.workspace = true
 orca-intel.workspace = true
+ra_ap_syntax.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

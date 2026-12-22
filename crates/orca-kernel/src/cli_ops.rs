@@ -22,7 +22,8 @@ use orca_types::{
 };
 use orca_verify::{
     build_audit_execution_plan, check_rfc_seams, mint_in_toto_link, parse_git_diff_u3_with_policy,
-    partition_directed_audit_shards_with_policy, scan_workspace_paths_with_policy,
+    partition_directed_audit_shards_with_policy, scan_cargo_dag_boundaries,
+    scan_workspace_paths_with_policy,
 };
 use schemars::schema_for;
 use serde::Deserialize;
@@ -228,7 +229,7 @@ pub fn emit_schema(kind: &str, include_example: bool) -> OrcaResult<serde_json::
         ),
         "policy" => (
             serde_json::to_value(schema_for!(WorkspacePolicy))?,
-            serde_json::to_value(WorkspacePolicy::rust_desktop_audio_preset("example-workspace"))?,
+            serde_json::to_value(WorkspacePolicy::rust_multi_tier_starter("example-workspace"))?,
         ),
         other => {
             return Err(OrcaError::Validation(format!(
@@ -272,10 +273,12 @@ pub fn init_policy_cli(
             pol.project_name = resolved_name;
             pol
         }
-        "rust-desktop-audio" => WorkspacePolicy::rust_desktop_audio_preset(resolved_name),
+        "rust-multi-tier" | "rust-desktop-audio" => {
+            WorkspacePolicy::rust_multi_tier_starter(resolved_name)
+        }
         other => {
             return Err(OrcaError::Validation(format!(
-                "unsupported policy preset '{other}': expected neutral|rust-desktop-audio"
+                "unsupported policy preset '{other}': expected neutral|rust-multi-tier"
             )));
         }
     };
@@ -1203,7 +1206,13 @@ pub fn audit_plan_cli(
     })?;
     let files = parse_git_diff_u3_with_policy(repo, base_ref, head, &policy.topology)?;
     let rels: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
-    let radar = scan_workspace_paths_with_policy(repo, &rels, &policy.radar)?;
+    let mut radar = scan_workspace_paths_with_policy(repo, &rels, &policy.radar)?;
+    if !policy.radar.cargo_boundaries.is_empty()
+        && repo.join("Cargo.toml").is_file()
+        && let Ok(dag) = WorkspaceDag::load_from_cargo_metadata(repo)
+    {
+        radar.extend(scan_cargo_dag_boundaries(&dag, policy));
+    }
     let store = match db {
         Some(p) if p.is_file() => Some(StackedFactStore::open_base(repo, p)?),
         _ => None,

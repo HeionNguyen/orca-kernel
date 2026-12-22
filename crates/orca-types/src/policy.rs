@@ -27,6 +27,9 @@ pub struct TopologyRule {
     pub tier_tag: String,
     /// Domain owner role assigned to matching units (e.g. `"frontend"`, `"core"`, `"team-api"`).
     pub owner_role: String,
+    /// Optional provenance anchor (e.g. `"AGENTS.md#section-1"`, `"Cargo.toml"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
 }
 
 /// Repo-specific domain topology policy (replaces hardcoded crate/path suffixes in kernel code).
@@ -88,9 +91,11 @@ pub struct EntrypointLimitRule {
     pub severity: FindingSeverity,
     #[serde(default)]
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
 }
 
-/// Declarative import-boundary invariant (e.g. UI layer cannot import audio/DB crates).
+/// Declarative import-boundary invariant checked at the `ra_ap_syntax` CST `use` level.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ForbiddenImportRule {
     /// Optional human-readable rule ID suffix (defaults to `"RADAR-LAYER-INVERSION"`).
@@ -98,15 +103,39 @@ pub struct ForbiddenImportRule {
     pub rule_id: String,
     /// Glob patterns for source files subject to this boundary rule.
     pub path_patterns: Vec<String>,
-    /// Import prefixes disallowed on `use ` lines within matching files.
+    /// Import prefixes disallowed on CST `use` trees within matching files.
     pub forbidden_prefixes: Vec<String>,
     #[serde(default = "default_p0_severity")]
     pub severity: FindingSeverity,
     #[serde(default)]
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
 }
 
-/// Declarative static radar policy (generic safety mechanisms parameterized by repo policy).
+/// Compiler-grade Cargo DAG dependency boundary rule checked directly on `Cargo.toml` metadata ($O(|E|)$).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CargoBoundaryRule {
+    /// Rule identifier emitted when a crate violates this Cargo DAG boundary.
+    #[serde(default = "default_dag_boundary_rule_id")]
+    pub rule_id: String,
+    /// Source architectural tiers (`topology.rules[].tier_tag`) subject to this dependency guard.
+    pub from_tiers: Vec<String>,
+    /// Disallowed external or internal crate name globs (e.g. `"rusqlite"`, `"cpal"`, `"*-engine"`).
+    #[serde(default)]
+    pub forbidden_crates: Vec<String>,
+    /// Disallowed target architectural tiers (e.g. `"backend"`, `"ui"`).
+    #[serde(default)]
+    pub forbidden_tiers: Vec<String>,
+    #[serde(default = "default_p0_severity")]
+    pub severity: FindingSeverity,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
+}
+
+/// Declarative static radar policy (generic Rust-first safety mechanisms parameterized by repo policy).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RadarPolicy {
     /// Glob patterns identifying hard real-time / zero-alloc / lock-free critical paths.
@@ -115,9 +144,12 @@ pub struct RadarPolicy {
     /// Repo-specific entrypoint line-budget rules (empty by default in neutral policy).
     #[serde(default)]
     pub entrypoint_limits: Vec<EntrypointLimitRule>,
-    /// Repo-specific layer-inversion import rules (empty by default in neutral policy).
+    /// Repo-specific CST import-boundary rules (empty by default in neutral policy).
     #[serde(default)]
     pub forbidden_imports: Vec<ForbiddenImportRule>,
+    /// Repo-specific Cargo.toml DAG dependency boundary rules (empty by default in neutral policy).
+    #[serde(default)]
+    pub cargo_boundaries: Vec<CargoBoundaryRule>,
     /// Flag `.unwrap()`, `.expect()`, `panic!`, `todo!`, `unimplemented!`, `dbg!` in non-test code.
     #[serde(default = "default_true")]
     pub check_prod_panics: bool,
@@ -135,6 +167,7 @@ impl Default for RadarPolicy {
             critical_rt_paths: default_rt_paths(),
             entrypoint_limits: Vec::new(),
             forbidden_imports: Vec::new(),
+            cargo_boundaries: Vec::new(),
             check_prod_panics: true,
             check_hardcoded_secrets: true,
             check_wildcard_arms: true,
@@ -354,6 +387,16 @@ impl TryFrom<RawWorkspacePolicy> for WorkspacePolicy {
                 ));
             }
         }
+        for cb in &raw.radar.cargo_boundaries {
+            if cb.from_tiers.is_empty()
+                || (cb.forbidden_crates.is_empty() && cb.forbidden_tiers.is_empty())
+            {
+                return Err(OrcaError::Validation(
+                    "radar cargo_boundaries require non-empty from_tiers and at least one forbidden_crate or forbidden_tier"
+                        .to_string(),
+                ));
+            }
+        }
         if raw.budgets.model_context_tokens == 0
             || raw.budgets.capsule_soft_lines == 0
             || raw.budgets.audit_shard_diff_lines == 0
@@ -393,9 +436,10 @@ impl WorkspacePolicy {
         }
     }
 
-    /// Example preset for a multi-tier Rust desktop + real-time audio workspace (such as `isor-studio`),
-    /// generated purely as external Policy-as-Data via `orca-kernel init-policy --preset rust-desktop-audio`.
-    pub fn rust_desktop_audio_preset(project_name: impl Into<String>) -> Self {
+    /// Project-agnostic starter policy for a multi-tier Rust workspace (`shared` / `backend` / `ui` / `glue`).
+    ///
+    /// Contains ZERO repository-specific crate names; concrete repo rules live exclusively in `<repo>/.orca/policy.toml`.
+    pub fn rust_multi_tier_starter(project_name: impl Into<String>) -> Self {
         Self {
             schema_version: 1,
             project_name: project_name.into(),
@@ -415,12 +459,14 @@ impl WorkspacePolicy {
                         ],
                         tier_tag: "ui".to_string(),
                         owner_role: "frontend".to_string(),
+                        provenance: Some("starter:rust-multi-tier".to_string()),
                     },
                     TopologyRule {
                         crate_patterns: vec!["*-app".to_string()],
                         path_patterns: vec!["crates/*-app/**".to_string()],
                         tier_tag: "glue".to_string(),
                         owner_role: "core".to_string(),
+                        provenance: Some("starter:rust-multi-tier".to_string()),
                     },
                     TopologyRule {
                         crate_patterns: vec![
@@ -436,6 +482,7 @@ impl WorkspacePolicy {
                         ],
                         tier_tag: "shared".to_string(),
                         owner_role: "core".to_string(),
+                        provenance: Some("starter:rust-multi-tier".to_string()),
                     },
                 ],
                 held_out_prefixes: default_held_out_prefixes(),
@@ -446,28 +493,30 @@ impl WorkspacePolicy {
                     path_pattern: "crates/*-app/src/main.rs".to_string(),
                     max_lines: 150,
                     severity: FindingSeverity::P1,
-                    reason: "thin binary glue entrypoint must stay concise with zero business/DSP logic".to_string(),
+                    reason: "thin binary glue entrypoint must stay concise with zero business logic".to_string(),
+                    provenance: Some("starter:rust-multi-tier".to_string()),
                 }],
-                forbidden_imports: vec![ForbiddenImportRule {
-                    rule_id: "RADAR-LAYER-INVERSION".to_string(),
-                    path_patterns: vec![
-                        "crates/*-ui/**".to_string(),
-                        "crates/*-workspace/**".to_string(),
-                    ],
-                    forbidden_prefixes: vec![
-                        "cpal::".to_string(),
-                        "midir::".to_string(),
-                        "clack_host::".to_string(),
-                        "vst3::".to_string(),
-                        "rusqlite::".to_string(),
-                        "isor_engine::".to_string(),
-                        "isor_session::".to_string(),
-                        "isor_plugin_host::".to_string(),
-                        "isor_plugin_bridge::".to_string(),
-                    ],
-                    severity: FindingSeverity::P0,
-                    reason: "UI layer must communicate with backend exclusively through protocol DTOs/traits".to_string(),
-                }],
+                forbidden_imports: Vec::new(),
+                cargo_boundaries: vec![
+                    CargoBoundaryRule {
+                        rule_id: "RADAR-DAG-UI-NO-BACKEND".to_string(),
+                        from_tiers: vec!["ui".to_string()],
+                        forbidden_crates: Vec::new(),
+                        forbidden_tiers: vec!["backend".to_string()],
+                        severity: FindingSeverity::P0,
+                        reason: "UI tier must communicate with backend exclusively through shared protocol traits/DTOs".to_string(),
+                        provenance: Some("starter:rust-multi-tier".to_string()),
+                    },
+                    CargoBoundaryRule {
+                        rule_id: "RADAR-DAG-BACKEND-NO-UI".to_string(),
+                        from_tiers: vec!["backend".to_string(), "shared".to_string()],
+                        forbidden_crates: Vec::new(),
+                        forbidden_tiers: vec!["ui".to_string()],
+                        severity: FindingSeverity::P0,
+                        reason: "Backend and shared tiers must remain strictly decoupled from UI crates".to_string(),
+                        provenance: Some("starter:rust-multi-tier".to_string()),
+                    },
+                ],
                 check_prod_panics: true,
                 check_hardcoded_secrets: true,
                 check_wildcard_arms: true,
@@ -625,6 +674,9 @@ fn default_rt_paths() -> Vec<String> {
 }
 fn default_layer_rule_id() -> String {
     "RADAR-LAYER-INVERSION".to_string()
+}
+fn default_dag_boundary_rule_id() -> String {
+    "RADAR-CARGO-DAG-BOUNDARY".to_string()
 }
 fn default_p0_severity() -> FindingSeverity {
     FindingSeverity::P0

@@ -22,6 +22,8 @@ struct CargoPackage {
     manifest_path: String,
     #[serde(default)]
     dependencies: Vec<CargoDep>,
+    #[serde(default)]
+    targets: Vec<CargoTarget>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -29,6 +31,24 @@ struct CargoDep {
     name: String,
     #[serde(default)]
     kind: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CargoTarget {
+    #[serde(default)]
+    kind: Vec<String>,
+}
+
+/// Detailed crate metadata passed into `WorkspaceDag::from_raw_nodes_detailed`.
+#[derive(Debug, Clone)]
+pub struct RawCrateNode {
+    pub name: String,
+    pub manifest_rel: String,
+    pub root_rel: String,
+    pub internal_deps: Vec<String>,
+    pub external_deps: Vec<String>,
+    pub has_bin_target: bool,
+    pub has_lib_target: bool,
 }
 
 impl WorkspaceDag {
@@ -58,7 +78,7 @@ impl WorkspaceDag {
             .collect();
         let member_names: BTreeSet<&str> = member_packages.iter().map(|p| p.name.as_str()).collect();
 
-        let mut raw_nodes: Vec<(String, String, String, Vec<String>)> = Vec::new();
+        let mut raw_nodes: Vec<RawCrateNode> = Vec::new();
         for pkg in member_packages {
             let manifest_path = Path::new(&pkg.manifest_path);
             let manifest_rel = manifest_path
@@ -75,24 +95,43 @@ impl WorkspaceDag {
                 .unwrap_or_else(|| ".".to_string());
 
             let mut internal_deps = BTreeSet::new();
+            let mut external_deps = BTreeSet::new();
             for dep in &pkg.dependencies {
                 // Exclude dev-dependencies from the strict acyclic compile DAG.
                 if dep.kind.as_deref() == Some("dev") {
                     continue;
                 }
-                if member_names.contains(dep.name.as_str()) && dep.name != pkg.name {
-                    internal_deps.insert(dep.name.clone());
+                if member_names.contains(dep.name.as_str()) {
+                    if dep.name != pkg.name {
+                        internal_deps.insert(dep.name.clone());
+                    }
+                } else {
+                    external_deps.insert(dep.name.clone());
                 }
             }
-            raw_nodes.push((
-                pkg.name.clone(),
+
+            let has_bin_target = pkg
+                .targets
+                .iter()
+                .any(|t| t.kind.iter().any(|k| k == "bin"));
+            let has_lib_target = pkg.targets.iter().any(|t| {
+                t.kind
+                    .iter()
+                    .any(|k| matches!(k.as_str(), "lib" | "rlib" | "cdylib" | "dylib" | "staticlib" | "proc-macro"))
+            });
+
+            raw_nodes.push(RawCrateNode {
+                name: pkg.name.clone(),
                 manifest_rel,
                 root_rel,
-                internal_deps.into_iter().collect(),
-            ));
+                internal_deps: internal_deps.into_iter().collect(),
+                external_deps: external_deps.into_iter().collect(),
+                has_bin_target,
+                has_lib_target,
+            });
         }
 
-        Self::from_raw_nodes(&meta.workspace_root, raw_nodes)
+        Self::from_raw_nodes_detailed(&meta.workspace_root, raw_nodes)
     }
 
     /// Builds a topologically layered `WorkspaceDagSnapshot` from `(name, manifest_rel, root_rel, internal_deps)`.
@@ -102,15 +141,35 @@ impl WorkspaceDag {
         workspace_root: &str,
         raw_nodes: Vec<(String, String, String, Vec<String>)>,
     ) -> OrcaResult<WorkspaceDagSnapshot> {
+        let detailed = raw_nodes
+            .into_iter()
+            .map(|(name, manifest_rel, root_rel, internal_deps)| RawCrateNode {
+                name,
+                manifest_rel,
+                root_rel,
+                internal_deps,
+                external_deps: Vec::new(),
+                has_bin_target: false,
+                has_lib_target: true,
+            })
+            .collect();
+        Self::from_raw_nodes_detailed(workspace_root, detailed)
+    }
+
+    /// Builds a topologically layered `WorkspaceDagSnapshot` preserving external deps and bin/lib target kinds.
+    pub fn from_raw_nodes_detailed(
+        workspace_root: &str,
+        raw_nodes: Vec<RawCrateNode>,
+    ) -> OrcaResult<WorkspaceDagSnapshot> {
         let mut deps_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut rdeps_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut meta_map: BTreeMap<String, (String, String)> = BTreeMap::new();
+        let mut meta_map: BTreeMap<String, RawCrateNode> = BTreeMap::new();
 
-        for (name, manifest_rel, root_rel, deps) in raw_nodes {
-            meta_map.insert(name.clone(), (manifest_rel, root_rel));
-            let dep_set: BTreeSet<String> = deps.into_iter().collect();
-            deps_map.insert(name.clone(), dep_set);
-            rdeps_map.entry(name).or_default();
+        for node in raw_nodes {
+            let dep_set: BTreeSet<String> = node.internal_deps.iter().cloned().collect();
+            deps_map.insert(node.name.clone(), dep_set);
+            rdeps_map.entry(node.name.clone()).or_default();
+            meta_map.insert(node.name.clone(), node);
         }
 
         let mut indegree: BTreeMap<String, usize> = BTreeMap::new();
@@ -133,7 +192,13 @@ impl WorkspaceDag {
         while remaining > 0 {
             let ready: Vec<String> = indegree
                 .iter()
-                .filter_map(|(k, &deg)| if deg == 0 && !tier_map.contains_key(k) { Some(k.clone()) } else { None })
+                .filter_map(|(k, &deg)| {
+                    if deg == 0 && !tier_map.contains_key(k) {
+                        Some(k.clone())
+                    } else {
+                        None
+                    }
+                })
                 .collect();
 
             if ready.is_empty() {
@@ -165,13 +230,27 @@ impl WorkspaceDag {
 
         let mut nodes = Vec::with_capacity(deps_map.len());
         for (name, deps) in deps_map {
-            let (manifest_rel, root_rel) = meta_map.remove(&name).unwrap_or_default();
+            let raw = meta_map.remove(&name);
+            let (manifest_rel, root_rel, external_deps, has_bin_target, has_lib_target) =
+                match raw {
+                    Some(r) => (
+                        r.manifest_rel,
+                        r.root_rel,
+                        r.external_deps,
+                        r.has_bin_target,
+                        r.has_lib_target,
+                    ),
+                    None => (String::new(), String::new(), Vec::new(), false, false),
+                };
             let topo_tier = tier_map.get(&name).copied().unwrap_or(0);
             nodes.push(WorkspaceCrateNode {
                 name,
                 manifest_rel,
                 root_rel,
                 internal_deps: deps.into_iter().collect(),
+                external_deps,
+                has_bin_target,
+                has_lib_target,
                 topo_tier,
             });
         }

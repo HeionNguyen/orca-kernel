@@ -39,9 +39,9 @@ pub use intel::{
     WildcardMatchSite, WorkspaceCrateNode, WorkspaceDagSnapshot,
 };
 pub use policy::{
-    BudgetPolicy, DEFAULT_REPO_POLICY_JSON, DEFAULT_REPO_POLICY_TOML, EntrypointLimitRule,
-    ForbiddenImportRule, PackAxiomPolicy, RadarPolicy, TopologyPolicy, TopologyRule,
-    WorkspacePolicy, estimate_tokens, glob_match,
+    BudgetPolicy, CargoBoundaryRule, DEFAULT_REPO_POLICY_JSON, DEFAULT_REPO_POLICY_TOML,
+    EntrypointLimitRule, ForbiddenImportRule, PackAxiomPolicy, RadarPolicy, TopologyPolicy,
+    TopologyRule, WorkspacePolicy, estimate_tokens, glob_match,
 };
 pub use receipt::{
     AdmissionVerdict, AssuranceReceipt, ConfinementTier, InTotoLink, MutationSummary,

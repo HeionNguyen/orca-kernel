@@ -584,6 +584,7 @@ fn m3_gate_2_exhaustive_six_bot_packs_and_cli_surface_validation() -> OrcaResult
 
     let known_cmds: BTreeSet<String> = [
         "init",
+        "policy",
         "init-policy",
         "dag",
         "index",

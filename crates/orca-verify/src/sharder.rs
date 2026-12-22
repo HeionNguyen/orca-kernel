@@ -191,9 +191,10 @@ pub fn compute_file_risk_profile(
                 || hunk.contains("unsafe{")
                 || hunk.contains("extern \"C\"")
                 || hunk.contains("std::ptr::")
+                || hunk.contains("core::ptr::")
+                || hunk.contains("std::ffi::")
                 || hunk.contains("libc::")
                 || hunk.contains("mmap")
-                || hunk.contains("shm_")
                 || hunk.contains("MaybeUninit")
                 || hunk.contains("transmute"))
         {

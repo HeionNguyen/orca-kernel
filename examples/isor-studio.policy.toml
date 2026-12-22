@@ -64,6 +64,25 @@ forbidden_prefixes = [
 ]
 severity = "p0"
 reason = "UI layer must communicate with backend exclusively through protocol DTOs/traits"
+provenance = "AGENTS.md#section-1"
+
+[[radar.cargo_boundaries]]
+rule_id = "RADAR-DAG-UI-NO-BACKEND"
+from_tiers = ["ui"]
+forbidden_crates = ["cpal", "midir", "clack-host", "vst3", "rusqlite"]
+forbidden_tiers = ["backend"]
+severity = "p0"
+reason = "UI crates cannot depend on audio/DB/plugin crates or backend workspace crates"
+provenance = "AGENTS.md#section-1"
+
+[[radar.cargo_boundaries]]
+rule_id = "RADAR-DAG-BACKEND-NO-GPUI"
+from_tiers = ["backend", "shared"]
+forbidden_crates = ["gpui"]
+forbidden_tiers = ["ui"]
+severity = "p0"
+reason = "Backend and shared crates must remain 100% decoupled from GPUI and UI crates"
+provenance = "AGENTS.md#section-1"
 
 [budgets]
 model_context_tokens = 200000

@@ -23,6 +23,7 @@ fn workspace_root() -> OrcaResult<PathBuf> {
 fn live_cli_set() -> BTreeSet<String> {
     [
         "init",
+        "policy",
         "init-policy",
         "dag",
         "index",

@@ -11,6 +11,7 @@
   "allowed_mcp_tools": ["lens", "verify", "admit", "checkpoint"],
   "cli_subcommands": [
     "init",
+    "policy",
     "init-policy",
     "dag",
     "index",
