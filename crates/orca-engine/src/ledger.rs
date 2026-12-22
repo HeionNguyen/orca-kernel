@@ -139,11 +139,46 @@ CREATE TABLE IF NOT EXISTS delivery_sagas (
     updated_at_ms   INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS goal_runs (
+    goal_id                 TEXT PRIMARY KEY,
+    title                   TEXT NOT NULL,
+    status                  TEXT NOT NULL DEFAULT 'active',
+    current_milestone_index INTEGER NOT NULL DEFAULT 0,
+    total_milestones        INTEGER NOT NULL,
+    started_at_ms           INTEGER NOT NULL,
+    elapsed_tokens          INTEGER NOT NULL DEFAULT 0,
+    pause_reason            TEXT,
+    pause_detail            TEXT,
+    last_good_commit_sha    TEXT,
+    updated_at_ms           INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS goal_milestones (
+    goal_id                 TEXT NOT NULL,
+    milestone_index         INTEGER NOT NULL,
+    milestone_id            TEXT NOT NULL,
+    run_id                  TEXT NOT NULL,
+    base_branch             TEXT NOT NULL,
+    branch_name             TEXT NOT NULL,
+    status                  TEXT NOT NULL DEFAULT 'pending',
+    rounds_completed        INTEGER NOT NULL DEFAULT 0,
+    stagnant_rounds         INTEGER NOT NULL DEFAULT 0,
+    last_p0                 INTEGER,
+    last_p1                 INTEGER,
+    last_failed_oracles     INTEGER,
+    seen_hashes_json        TEXT NOT NULL DEFAULT '[]',
+    convergence_trace_json  TEXT NOT NULL DEFAULT '[]',
+    completed_commit_sha    TEXT,
+    updated_at_ms           INTEGER NOT NULL,
+    PRIMARY KEY(goal_id, milestone_index)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_ready ON tasks(status, domain, priority DESC, next_eligible_at_ms ASC);
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_barriers_run ON barriers(run_id, wave_index);
 CREATE INDEX IF NOT EXISTS idx_slot_leases_status ON slot_leases(status, lease_expires_at_ms);
 CREATE INDEX IF NOT EXISTS idx_delivery_sagas_run ON delivery_sagas(run_id);
+CREATE INDEX IF NOT EXISTS idx_goal_milestones_goal ON goal_milestones(goal_id, milestone_index);
 "#;
 
 /// Summary returned by `KernelEngine::recover_from_ledger` after process startup or crash replay.

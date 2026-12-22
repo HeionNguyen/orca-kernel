@@ -13,7 +13,7 @@ use orca_types::{OrcaError, OrcaResult, now_epoch_ms};
 
 use crate::cli_ops::CliTelemetry;
 
-pub use autonomy::{DeliverCommands, RunCommands};
+pub use autonomy::{DeliverCommands, GoalCommands, RunCommands};
 pub use runtime::{BarrierCommands, PolicyCommands, ScheduleCommands, SlotCommands};
 
 pub const DEFAULT_LEDGER_PATH: &str = ".orca-nextgen-state/kernel.sqlite";
@@ -49,6 +49,11 @@ pub enum Commands {
     Run {
         #[command(subcommand)]
         action: RunCommands,
+    },
+    /// Bounded Closed-Loop Goal Supervisor (`start`, `tick`, `status`, `pause`, `resume`, `abort`).
+    Goal {
+        #[command(subcommand)]
+        action: GoalCommands,
     },
     /// Local-first Git & capability-gated GitHub Delivery Saga (`prepare`, `publish`, `approve-gate`, `status`).
     Deliver {
@@ -429,6 +434,7 @@ fn command_tag(cmd: &Commands) -> &'static str {
     match cmd {
         Commands::Init => "init",
         Commands::Run { .. } => "run",
+        Commands::Goal { .. } => "goal",
         Commands::Deliver { .. } => "deliver",
         Commands::Gc { .. } => "gc",
         Commands::Policy { .. } => "policy",
@@ -468,6 +474,7 @@ fn should_auto_record(cmd: &Commands) -> bool {
         cmd,
         Commands::Init
             | Commands::Run { .. }
+            | Commands::Goal { .. }
             | Commands::Deliver { .. }
             | Commands::Gc { .. }
             | Commands::VerifyLedger
@@ -486,6 +493,9 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
         Commands::Init => runtime::handle_init(cli.ledger, cli.run_id),
         Commands::Run { action } => {
             autonomy::handle_run(action, cli.ledger, cli.run_id, cli.policy.as_deref())
+        }
+        Commands::Goal { action } => {
+            autonomy::handle_goal(action, cli.ledger, cli.policy.as_deref())
         }
         Commands::Deliver { action } => {
             autonomy::handle_deliver(action, cli.ledger, cli.run_id, cli.policy.as_deref())

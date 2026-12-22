@@ -17,9 +17,10 @@ pub use audit::{
     ReducedAuditReport, RfcSeamFinding, RfcSeamReport, RiskTier, ShardVerdict, ShipVerdict,
 };
 pub use autonomy::{
-    DeliveryEvidence, DeliveryResult, DeliverySagaRecord, DeliverySagaState, GcReport, GcTier,
-    NextActionDirective, NextActionKind, RunFsmRecord, RunFsmState, SlotLeaseRecord,
-    SlotLeaseStatus,
+    CircuitBreakerReason, DeliveryEvidence, DeliveryResult, DeliverySagaRecord, DeliverySagaState,
+    GcReport, GcTier, GoalMilestoneRecord, GoalMilestoneStatus, GoalRunRecord, GoalRunStatus,
+    GoalTickAction, GoalTickOutcome, LyapunovVector, NextActionDirective, NextActionKind,
+    RunFsmRecord, RunFsmState, SlotLeaseRecord, SlotLeaseStatus,
 };
 pub use capability::{
     AttenuationRequest, CapToken, CapabilityArchetype, DEFAULT_HELD_OUT_PREFIX, RoleKind, ToolName,

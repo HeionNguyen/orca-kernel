@@ -25,3 +25,11 @@ orca-kernel mint-receipt \
   --materials-sha <base> --products-sha <head> --out .orca-nextgen-state/receipts.json
 orca-kernel record-event --kind task_passed --task-id <stage-id> --wave <w> --role core
 ```
+
+## 4. Policy Triangulation & Architectural Drift Verification (`v0.7.0`)
+Extract compiler ground-truth facts (`cargo metadata`, `[workspace.lints]`, entrypoints, normative docs), author/update `.orca/policy.toml` with provenance anchors, and verify all 4 reconciliation quadrants before ratification:
+```bash
+orca-kernel policy extract-facts --repo . --out .orca-nextgen-state/facts.json
+orca-kernel policy reconcile --repo .
+orca-kernel policy check --repo .
+```

@@ -266,3 +266,207 @@ pub struct GcReport {
     pub skipped_active_slots: Vec<String>,
     pub bytes_reclaimed: u64,
 }
+
+/// Lifecycle state of a Bounded Closed-Loop Goal Supervisor run (`goal_runs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalRunStatus {
+    Active,
+    PausedForHuman,
+    Completed,
+    Aborted,
+}
+
+impl GoalRunStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::PausedForHuman => "paused_for_human",
+            Self::Completed => "completed",
+            Self::Aborted => "aborted",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "active" => Some(Self::Active),
+            "paused_for_human" => Some(Self::PausedForHuman),
+            "completed" => Some(Self::Completed),
+            "aborted" => Some(Self::Aborted),
+            _ => None,
+        }
+    }
+}
+
+/// Lifecycle state of an individual milestone inside a `GoalRun` (`goal_milestones`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalMilestoneStatus {
+    Pending,
+    Active,
+    Completed,
+    Paused,
+    Aborted,
+}
+
+impl GoalMilestoneStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Active => "active",
+            Self::Completed => "completed",
+            Self::Paused => "paused",
+            Self::Aborted => "aborted",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "pending" => Some(Self::Pending),
+            "active" => Some(Self::Active),
+            "completed" => Some(Self::Completed),
+            "paused" => Some(Self::Paused),
+            "aborted" => Some(Self::Aborted),
+            _ => None,
+        }
+    }
+}
+
+/// Deterministic Circuit Breaker trip reasons for `GoalSupervisor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CircuitBreakerReason {
+    /// $V(r) \ge_{\text{lex}} V(r-1)$ for `goal.max_stagnant_rounds` consecutive rounds.
+    LyapunovStagnation,
+    /// Finding signature hash $H(r) \in \{H(1), \dots, H(r-1)\}$ (ping-pong fix loop).
+    OscillationDetected,
+    /// Milestone rounds reached `goal.max_rounds_per_milestone`.
+    MaxRoundsExceeded,
+    /// Wall-clock duration reached `goal.max_wall_clock_mins`.
+    WallClockExceeded,
+    /// Accumulated token footprint reached `goal.max_token_budget`.
+    TokenBudgetExceeded,
+    /// Explicitly paused by operator (`orca-kernel goal pause`).
+    HumanRequestedPause,
+}
+
+impl CircuitBreakerReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LyapunovStagnation => "lyapunov_stagnation",
+            Self::OscillationDetected => "oscillation_detected",
+            Self::MaxRoundsExceeded => "max_rounds_exceeded",
+            Self::WallClockExceeded => "wall_clock_exceeded",
+            Self::TokenBudgetExceeded => "token_budget_exceeded",
+            Self::HumanRequestedPause => "human_requested_pause",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "lyapunov_stagnation" => Some(Self::LyapunovStagnation),
+            "oscillation_detected" => Some(Self::OscillationDetected),
+            "max_rounds_exceeded" => Some(Self::MaxRoundsExceeded),
+            "wall_clock_exceeded" => Some(Self::WallClockExceeded),
+            "token_budget_exceeded" => Some(Self::TokenBudgetExceeded),
+            "human_requested_pause" => Some(Self::HumanRequestedPause),
+            _ => None,
+        }
+    }
+}
+
+/// Lexicographic Lyapunov Progress Vector $V(r) = (|P0_r|, |P1_r|, |\text{failed\_oracles}_r|)$.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct LyapunovVector {
+    pub p0_count: u32,
+    pub p1_count: u32,
+    pub failed_oracles: u32,
+}
+
+impl LyapunovVector {
+    pub const fn new(p0_count: u32, p1_count: u32, failed_oracles: u32) -> Self {
+        Self {
+            p0_count,
+            p1_count,
+            failed_oracles,
+        }
+    }
+
+    pub const fn is_zero(self) -> bool {
+        self.p0_count == 0 && self.p1_count == 0 && self.failed_oracles == 0
+    }
+
+    /// Strict lexicographic decrease: $V_{\text{new}} <_{\text{lex}} V_{\text{prev}}$.
+    pub fn strictly_improved_over(self, prev: Self) -> bool {
+        self < prev
+    }
+
+    pub fn label(self, round: u32) -> String {
+        format!(
+            "V({round})=({},{},{})",
+            self.p0_count, self.p1_count, self.failed_oracles
+        )
+    }
+}
+
+/// Durable milestone row persisted in `kernel.sqlite` (`goal_milestones`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GoalMilestoneRecord {
+    pub goal_id: String,
+    pub milestone_index: u32,
+    pub milestone_id: String,
+    pub run_id: String,
+    pub base_branch: String,
+    pub branch_name: String,
+    pub status: GoalMilestoneStatus,
+    pub rounds_completed: u32,
+    pub stagnant_rounds: u32,
+    pub last_lyapunov: Option<LyapunovVector>,
+    pub seen_finding_hashes: Vec<String>,
+    pub convergence_trace: Vec<String>,
+    pub completed_commit_sha: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Durable Goal Supervisor run row persisted in `kernel.sqlite` (`goal_runs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GoalRunRecord {
+    pub goal_id: String,
+    pub title: String,
+    pub status: GoalRunStatus,
+    pub current_milestone_index: u32,
+    pub total_milestones: u32,
+    pub started_at_ms: i64,
+    pub elapsed_tokens: u64,
+    pub pause_reason: Option<CircuitBreakerReason>,
+    pub pause_detail: Option<String>,
+    pub last_good_commit_sha: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Decision emitted by `orca-kernel goal tick`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalTickAction {
+    ContinueMilestone,
+    CompileQuotientFix,
+    AdvanceNextMilestone,
+    PausedCircuitBreaker,
+    GoalCompleted,
+    Aborted,
+}
+
+/// Structured output returned by `orca-kernel goal tick`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GoalTickOutcome {
+    pub goal: GoalRunRecord,
+    pub active_milestone: Option<GoalMilestoneRecord>,
+    pub action: GoalTickAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker: Option<CircuitBreakerReason>,
+    /// Compact cross-milestone handoff summary for context window reset when advancing milestones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_handoff_context: Option<String>,
+    pub suggested_commands: Vec<String>,
+    pub detail: String,
+}

@@ -1,8 +1,10 @@
 pub mod fsm;
+pub mod goal;
 pub mod ledger;
 pub mod scheduler;
 
 pub use fsm::{RunFsmUpdate, compute_next_action, is_legal_transition};
+pub use goal::{GoalRoundObservation, compute_findings_signature_hash};
 pub use ledger::{FaultOutcome, KernelEngine, RecoveryReport};
 pub use scheduler::{hardware_parallelism, plan_contract_schedule, update_rfc6298_rto};
 

@@ -45,3 +45,26 @@ orca-kernel \
   --trace .orca-nextgen-state/otel.jsonl \
   calibrate --repo . --domain llm-default --apply --out .orca-nextgen-state/calibration.json
 ```
+
+## 5. Policy Drift Lock, Local/GitHub Delivery Saga & 3-Tier Lease GC (`v0.7.0`)
+```bash
+# Stamp and verify cryptographic policy lockfile (`.orca/policy.lock`)
+orca-kernel policy lock --repo .
+orca-kernel policy check --repo .
+
+# Local-first reversible delivery onto an isolated branch with Crypto Trailers & PR Verification Dossier
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite --run-id <run-id> \
+  deliver prepare --repo . --evidence .orca-nextgen-state/evidence.json --out-dossier .orca-nextgen-state/dossier.md
+
+# Owner Human Gate approval + capability-gated idempotent GitHub Delivery Saga
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite --run-id <run-id> \
+  deliver approve-gate --gate-id <gate-id> --action-name deliver_publish --action-hash <hash> --decided-by <owner>
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite --run-id <run-id> \
+  deliver publish --repo . --evidence .orca-nextgen-state/evidence.json --gate-id <gate-id> --check-ci
+
+# 3-Tier Lease-Based Garbage Collection (`safe` preserves warm Cargo targets & ledger)
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite gc --repo . --state-dir .orca-nextgen-state --tier safe
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite gc --repo . --state-dir .orca-nextgen-state --tier retention
+# Irreversible target-cache purge (requires approved Human Gate):
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite gc --repo . --state-dir .orca-nextgen-state --tier destructive --gate-id <gate-id>
+```

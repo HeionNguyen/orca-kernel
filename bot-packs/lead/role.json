@@ -12,6 +12,7 @@
   "cli_subcommands": [
     "init",
     "run",
+    "goal",
     "policy",
     "init-policy",
     "dag",

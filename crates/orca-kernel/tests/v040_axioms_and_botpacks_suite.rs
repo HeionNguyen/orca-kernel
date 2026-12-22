@@ -24,6 +24,7 @@ fn live_cli_set() -> BTreeSet<String> {
     [
         "init",
         "run",
+        "goal",
         "deliver",
         "gc",
         "policy",

@@ -68,3 +68,24 @@ orca-kernel dispatch-spec \
   --contract .orca-nextgen-state/contract.ir.json --wave 1 \
   --domain llm-default --out-dir .orca-nextgen-state/dispatch-w1
 ```
+
+## 6. Zero-Boilerplate Mealy Driver (`run`), Policy Triangulation & Bounded Goal Supervisor (`v0.7.0`)
+```bash
+# Policy Triangulation & Drift Check
+orca-kernel policy extract-facts --repo . --out .orca-nextgen-state/facts.json
+orca-kernel policy reconcile --repo .
+orca-kernel policy check --repo .
+
+# Standard single-slice Mealy driver (zero workflow prose needed in prompt)
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite --run-id <run-id> run start --repo . --intent "<slice>"
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite --run-id <run-id> run next --repo .
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite --run-id <run-id> run advance --repo . --state <next-state>
+
+# Opt-in Bounded Closed-Loop Goal Supervisor (multi-milestone + Lyapunov/Oscillation breaker)
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite goal start --repo . --goal-id <id> --title "<title>" --milestones "M1,M2"
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite goal tick --repo . --goal-id <id> --findings .orca-nextgen-state/findings.json
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite goal tick --repo . --goal-id <id> --passed --commit-sha <sha>
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite goal status --goal-id <id>
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite goal pause --goal-id <id> --reason "awaiting review"
+orca-kernel --ledger .orca-nextgen-state/kernel.sqlite goal resume --goal-id <id> --reset-stagnation
+```
