@@ -6,6 +6,7 @@ pub mod execution;
 pub mod hash;
 pub mod intel;
 pub mod policy;
+pub mod policy_triangulation;
 pub mod receipt;
 pub mod telemetry;
 
@@ -39,9 +40,16 @@ pub use intel::{
     WildcardMatchSite, WorkspaceCrateNode, WorkspaceDagSnapshot,
 };
 pub use policy::{
-    BudgetPolicy, CargoBoundaryRule, DEFAULT_REPO_POLICY_JSON, DEFAULT_REPO_POLICY_TOML,
-    EntrypointLimitRule, ForbiddenImportRule, PackAxiomPolicy, RadarPolicy, TopologyPolicy,
-    TopologyRule, WorkspacePolicy, estimate_tokens, glob_match,
+    BudgetPolicy, CargoBoundaryRule, DEFAULT_REPO_POLICY_JSON, DEFAULT_REPO_POLICY_LOCK,
+    DEFAULT_REPO_POLICY_TOML, DeliveryMode, DeliveryPolicy, EntrypointLimitRule,
+    ForbiddenImportRule, GcPolicy, GoalPolicy, MergeStrategy, PackAxiomPolicy, RadarPolicy,
+    SourcesPolicy, TopologyPolicy, TopologyRule, WorkflowPolicy, WorkspacePolicy, estimate_tokens,
+    glob_match,
+};
+pub use policy_triangulation::{
+    CargoWorkspaceLintFacts, EntrypointFact, GitRemoteFact, PolicyDriftFinding, PolicyDriftReport,
+    PolicyLockSummary, PolicyLockfile, PolicyReconcileReport, ReconcileItem, ReconcileQuadrant,
+    RustWorkspaceFacts, SpecDocumentFact,
 };
 pub use receipt::{
     AdmissionVerdict, AssuranceReceipt, ConfinementTier, InTotoLink, MutationSummary,

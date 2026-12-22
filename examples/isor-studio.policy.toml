@@ -10,8 +10,14 @@
 #   # or pass explicitly:
 #   orca-kernel --policy examples/isor-studio.policy.toml radar --repo <repo> --paths ...
 
-schema_version = 1
+schema_version = 2
 project_name = "isor-studio"
+ecosystem = "rust"
+
+[sources]
+normative_docs = ["AGENTS.md", "docs/02-SYSTEM-ARCHITECTURE.md", "docs/05-ARCHITECTURE-ROADMAP.md"]
+gate_scripts = ["scripts/repo-gate.sh"]
+inherit_cargo_workspace_lints = true
 
 [topology]
 default_tier = "backend"

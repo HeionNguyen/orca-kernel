@@ -10,6 +10,7 @@
   "irreversible_effects": [],
   "allowed_mcp_tools": ["lens", "edit_in_frame", "verify", "checkpoint"],
   "cli_subcommands": [
+    "policy",
     "dag",
     "lens",
     "radar",

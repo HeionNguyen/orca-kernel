@@ -1,5 +1,6 @@
 pub mod dag;
 pub mod fact_store;
+pub mod policy_facts;
 pub mod rust_cst;
 pub mod slicer;
 pub mod stack_resolver;
@@ -10,6 +11,7 @@ pub use dag::WorkspaceDag;
 pub use fact_store::{
     FactStore, InMemoryFactStore, build_diff_sketch, requires_downstream_invalidation,
 };
+pub use policy_facts::{compute_workspace_members_sha256, extract_rust_workspace_facts};
 pub use rust_cst::{ParsedFileFacts, RawCallRef, RawUseBinding, parse_rust_file};
 pub use slicer::compute_thin_slice;
 pub use stack_resolver::StackGraphResolver;

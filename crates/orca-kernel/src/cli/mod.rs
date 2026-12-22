@@ -453,7 +453,7 @@ fn should_auto_record(cmd: &Commands) -> bool {
 fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
     match cli.command {
         Commands::Init => runtime::handle_init(cli.ledger, cli.run_id),
-        Commands::Policy { action } => runtime::handle_policy(action),
+        Commands::Policy { action } => runtime::handle_policy(action, cli.policy.as_deref()),
         Commands::InitPolicy {
             repo,
             preset,

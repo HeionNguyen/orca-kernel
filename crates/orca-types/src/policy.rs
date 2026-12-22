@@ -13,6 +13,8 @@ use crate::error::{OrcaError, OrcaResult};
 pub const DEFAULT_REPO_POLICY_TOML: &str = ".orca/policy.toml";
 /// Optional JSON fallback path inside any repository.
 pub const DEFAULT_REPO_POLICY_JSON: &str = ".orca/policy.json";
+/// Default relative path for the cryptographic Policy Triangulation & Drift Lockfile.
+pub const DEFAULT_REPO_POLICY_LOCK: &str = ".orca/policy.lock";
 
 /// Declarative mapping rule classifying workspace crates/paths into `(tier_tag, owner_role)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -307,18 +309,203 @@ impl Default for PackAxiomPolicy {
     }
 }
 
+/// Normative documentation and gate script sources tracked by Policy Triangulation & Drift Lock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SourcesPolicy {
+    /// Normative specification files (e.g. `["AGENTS.md", "docs/02-SYSTEM-ARCHITECTURE.md"]`).
+    #[serde(default)]
+    pub normative_docs: Vec<String>,
+    /// Executable repository gate scripts (e.g. `["scripts/repo-gate.sh"]`).
+    #[serde(default)]
+    pub gate_scripts: Vec<String>,
+    /// Inherit `[workspace.lints]` panic/safety expectations from root `Cargo.toml`.
+    #[serde(default = "default_true")]
+    pub inherit_cargo_workspace_lints: bool,
+}
+
+impl Default for SourcesPolicy {
+    fn default() -> Self {
+        Self {
+            normative_docs: Vec::new(),
+            gate_scripts: Vec::new(),
+            inherit_cargo_workspace_lints: true,
+        }
+    }
+}
+
+/// Declarative workflow control-plane knobs for the deterministic `RunFsm` driver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkflowPolicy {
+    /// Require Shift-Left RFC seam verification (`audit-plan --rfc-contract`) prior to wave dispatch.
+    #[serde(default = "default_true")]
+    pub require_shift_left_rfc: bool,
+    /// Require `.orca/policy.lock` freshness before advancing runs (warns/blocks on spec/Cargo drift).
+    #[serde(default = "default_true")]
+    pub require_policy_lock_fresh: bool,
+    /// Automatically run `calibrate --apply` after run admission to close the AIMD/RTO feedback loop.
+    #[serde(default = "default_true")]
+    pub auto_calibrate_on_complete: bool,
+}
+
+impl Default for WorkflowPolicy {
+    fn default() -> Self {
+        Self {
+            require_shift_left_rfc: true,
+            require_policy_lock_fresh: true,
+            auto_calibrate_on_complete: true,
+        }
+    }
+}
+
+/// Orthogonal merge/publishing authority mode (strictly decoupled from execution loop mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryMode {
+    /// Commit verified wave changes onto an isolated local Git branch (offline, zero network).
+    LocalBranch,
+    /// Push isolated branch + open/update transparent GitHub PR with Verification Dossier; human merges.
+    PrReview,
+    /// Automatically merge PR only after all cryptographic proofs + @audit + Held-Out + CI checks pass.
+    PrAutoMerge,
+}
+
+/// GitHub PR merge strategy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeStrategy {
+    Squash,
+    Merge,
+    Rebase,
+}
+
+/// Orthogonal local-first Git & GitHub delivery governance policy (`[delivery]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeliveryPolicy {
+    #[serde(default = "default_delivery_mode")]
+    pub mode: DeliveryMode,
+    #[serde(default = "default_git_remote")]
+    pub remote: String,
+    #[serde(default = "default_base_branch")]
+    pub base_branch: String,
+    #[serde(default = "default_branch_template")]
+    pub branch_template: String,
+    #[serde(default = "default_merge_strategy")]
+    pub merge_strategy: MergeStrategy,
+    /// Axiom 3 safety default: require an approved Human Gate before irreversible remote push/merge.
+    #[serde(default = "default_true")]
+    pub require_human_gate: bool,
+    /// Require remote GitHub Actions CI checks (`External Asynchronous Oracle`) to be 100% green.
+    #[serde(default = "default_true")]
+    pub require_ci_green: bool,
+    /// Branch glob patterns that `deliver` MUST NEVER directly push or force-push to.
+    #[serde(default = "default_protected_branches")]
+    pub protected_branches: Vec<String>,
+    /// Attach deterministic Verification Dossier (Contract, Audit, Receipt Chain, OTel) to PR body.
+    #[serde(default = "default_true")]
+    pub attach_verification_dossier: bool,
+    /// Use stacked topic branches for multi-milestone Goal runs so each slice remains independently reviewable.
+    #[serde(default = "default_true")]
+    pub stacked_branches_for_goal: bool,
+}
+
+impl Default for DeliveryPolicy {
+    fn default() -> Self {
+        Self {
+            mode: default_delivery_mode(),
+            remote: default_git_remote(),
+            base_branch: default_base_branch(),
+            branch_template: default_branch_template(),
+            merge_strategy: default_merge_strategy(),
+            require_human_gate: true,
+            require_ci_green: true,
+            protected_branches: default_protected_branches(),
+            attach_verification_dossier: true,
+            stacked_branches_for_goal: true,
+        }
+    }
+}
+
+/// Lease-based 3-tier Garbage Collection retention policy (`[gc]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GcPolicy {
+    #[serde(default = "default_true")]
+    pub auto_safe_sweep_on_wave_commit: bool,
+    #[serde(default = "default_slot_lease_ttl_mins")]
+    pub slot_lease_ttl_mins: u64,
+    #[serde(default = "default_retain_last_runs")]
+    pub retain_last_runs: usize,
+    #[serde(default = "default_target_cache_max_gb")]
+    pub target_cache_max_gb: u64,
+    #[serde(default = "default_otel_rotate_mb")]
+    pub otel_rotate_mb: u64,
+}
+
+impl Default for GcPolicy {
+    fn default() -> Self {
+        Self {
+            auto_safe_sweep_on_wave_commit: true,
+            slot_lease_ttl_mins: default_slot_lease_ttl_mins(),
+            retain_last_runs: default_retain_last_runs(),
+            target_cache_max_gb: default_target_cache_max_gb(),
+            otel_rotate_mb: default_otel_rotate_mb(),
+        }
+    }
+}
+
+/// Bounded Closed-Loop Goal Supervisor resource & convergence envelope (`[goal]`, strictly orthogonal to `[delivery]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GoalPolicy {
+    #[serde(default = "default_goal_max_wall_clock_mins")]
+    pub max_wall_clock_mins: u64,
+    #[serde(default = "default_goal_max_rounds_per_milestone")]
+    pub max_rounds_per_milestone: u32,
+    #[serde(default = "default_goal_max_stagnant_rounds")]
+    pub max_stagnant_rounds: u32,
+    #[serde(default = "default_goal_max_token_budget")]
+    pub max_token_budget: u64,
+    #[serde(default = "default_true")]
+    pub compact_context_between_milestones: bool,
+    #[serde(default = "default_true")]
+    pub auto_absorb_transient_faults: bool,
+}
+
+impl Default for GoalPolicy {
+    fn default() -> Self {
+        Self {
+            max_wall_clock_mins: default_goal_max_wall_clock_mins(),
+            max_rounds_per_milestone: default_goal_max_rounds_per_milestone(),
+            max_stagnant_rounds: default_goal_max_stagnant_rounds(),
+            max_token_budget: default_goal_max_token_budget(),
+            compact_context_between_milestones: true,
+            auto_absorb_transient_faults: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 struct RawWorkspacePolicy {
     #[serde(default = "default_schema_version")]
     schema_version: u32,
     #[serde(default = "default_project_name")]
     project_name: String,
+    #[serde(default = "default_ecosystem")]
+    ecosystem: String,
+    #[serde(default)]
+    sources: SourcesPolicy,
     #[serde(default)]
     topology: TopologyPolicy,
     #[serde(default)]
     radar: RadarPolicy,
     #[serde(default)]
     budgets: BudgetPolicy,
+    #[serde(default)]
+    workflow: WorkflowPolicy,
+    #[serde(default)]
+    delivery: DeliveryPolicy,
+    #[serde(default)]
+    gc: GcPolicy,
+    #[serde(default)]
+    goal: GoalPolicy,
     #[serde(default)]
     pack_axioms: PackAxiomPolicy,
 }
@@ -331,9 +518,21 @@ struct RawWorkspacePolicy {
 pub struct WorkspacePolicy {
     pub schema_version: u32,
     pub project_name: String,
+    #[serde(default = "default_ecosystem")]
+    pub ecosystem: String,
+    #[serde(default)]
+    pub sources: SourcesPolicy,
     pub topology: TopologyPolicy,
     pub radar: RadarPolicy,
     pub budgets: BudgetPolicy,
+    #[serde(default)]
+    pub workflow: WorkflowPolicy,
+    #[serde(default)]
+    pub delivery: DeliveryPolicy,
+    #[serde(default)]
+    pub gc: GcPolicy,
+    #[serde(default)]
+    pub goal: GoalPolicy,
     pub pack_axioms: PackAxiomPolicy,
 }
 
@@ -349,6 +548,11 @@ impl TryFrom<RawWorkspacePolicy> for WorkspacePolicy {
         if raw.project_name.trim().is_empty() {
             return Err(OrcaError::Validation(
                 "policy project_name must be non-empty".to_string(),
+            ));
+        }
+        if raw.ecosystem.trim().is_empty() {
+            return Err(OrcaError::Validation(
+                "policy ecosystem must be non-empty".to_string(),
             ));
         }
         if raw.topology.default_tier.trim().is_empty()
@@ -406,12 +610,36 @@ impl TryFrom<RawWorkspacePolicy> for WorkspacePolicy {
                 "policy budgets values must all be > 0".to_string(),
             ));
         }
+        if raw.delivery.remote.trim().is_empty()
+            || raw.delivery.base_branch.trim().is_empty()
+            || raw.delivery.branch_template.trim().is_empty()
+        {
+            return Err(OrcaError::Validation(
+                "policy delivery remote, base_branch, and branch_template must be non-empty"
+                    .to_string(),
+            ));
+        }
+        if raw.goal.max_wall_clock_mins == 0
+            || raw.goal.max_rounds_per_milestone == 0
+            || raw.goal.max_stagnant_rounds == 0
+            || raw.goal.max_token_budget == 0
+        {
+            return Err(OrcaError::Validation(
+                "policy goal resource and convergence limits must all be > 0".to_string(),
+            ));
+        }
         Ok(Self {
             schema_version: raw.schema_version,
             project_name: raw.project_name,
+            ecosystem: raw.ecosystem,
+            sources: raw.sources,
             topology: raw.topology,
             radar: raw.radar,
             budgets: raw.budgets,
+            workflow: raw.workflow,
+            delivery: raw.delivery,
+            gc: raw.gc,
+            goal: raw.goal,
             pack_axioms: raw.pack_axioms,
         })
     }
@@ -427,11 +655,17 @@ impl WorkspacePolicy {
     /// Completely repo-agnostic neutral default policy (ZERO project-specific assumptions).
     pub fn neutral_default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             project_name: default_project_name(),
+            ecosystem: default_ecosystem(),
+            sources: SourcesPolicy::default(),
             topology: TopologyPolicy::default(),
             radar: RadarPolicy::default(),
             budgets: BudgetPolicy::default(),
+            workflow: WorkflowPolicy::default(),
+            delivery: DeliveryPolicy::default(),
+            gc: GcPolicy::default(),
+            goal: GoalPolicy::default(),
             pack_axioms: PackAxiomPolicy::default(),
         }
     }
@@ -441,8 +675,14 @@ impl WorkspacePolicy {
     /// Contains ZERO repository-specific crate names; concrete repo rules live exclusively in `<repo>/.orca/policy.toml`.
     pub fn rust_multi_tier_starter(project_name: impl Into<String>) -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             project_name: project_name.into(),
+            ecosystem: default_ecosystem(),
+            sources: SourcesPolicy::default(),
+            workflow: WorkflowPolicy::default(),
+            delivery: DeliveryPolicy::default(),
+            gc: GcPolicy::default(),
+            goal: GoalPolicy::default(),
             topology: TopologyPolicy {
                 default_tier: "backend".to_string(),
                 default_owner: "backend".to_string(),
@@ -722,4 +962,53 @@ fn default_initial_rto_ms() -> u64 {
 }
 fn default_spawn_overhead_ms() -> u64 {
     8_000
+}
+fn default_ecosystem() -> String {
+    "rust".to_string()
+}
+fn default_delivery_mode() -> DeliveryMode {
+    DeliveryMode::LocalBranch
+}
+fn default_git_remote() -> String {
+    "origin".to_string()
+}
+fn default_base_branch() -> String {
+    "main".to_string()
+}
+fn default_branch_template() -> String {
+    "orca/{run_id}".to_string()
+}
+fn default_merge_strategy() -> MergeStrategy {
+    MergeStrategy::Squash
+}
+fn default_protected_branches() -> Vec<String> {
+    vec![
+        "main".to_string(),
+        "master".to_string(),
+        "release/*".to_string(),
+    ]
+}
+fn default_slot_lease_ttl_mins() -> u64 {
+    120
+}
+fn default_retain_last_runs() -> usize {
+    20
+}
+fn default_target_cache_max_gb() -> u64 {
+    15
+}
+fn default_otel_rotate_mb() -> u64 {
+    50
+}
+fn default_goal_max_wall_clock_mins() -> u64 {
+    120
+}
+fn default_goal_max_rounds_per_milestone() -> u32 {
+    4
+}
+fn default_goal_max_stagnant_rounds() -> u32 {
+    2
+}
+fn default_goal_max_token_budget() -> u64 {
+    2_000_000
 }
