@@ -2,9 +2,8 @@ use std::path::Path;
 
 use orca_types::{
     CapabilityArchetype, DEFAULT_SCHEDULER_DOMAIN, DEFAULT_STATE_DIR, DeliveryMode,
-    DeliverySagaRecord, DeliverySagaState, NextActionDirective, NextActionKind, OrcaError,
-    OrcaResult, RunFsmRecord, RunFsmState, SlotLeaseRecord, SlotLeaseStatus, WorkspacePolicy,
-    now_epoch_ms,
+    NextActionDirective, NextActionKind, OrcaError, OrcaResult, RunFsmRecord, RunFsmState,
+    WorkspacePolicy, now_epoch_ms,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
@@ -520,161 +519,6 @@ impl KernelEngine {
         tx.commit().map_err(map_sql_err)?;
         Ok(rec)
     }
-
-    /// Registers or renews a CoW slot lease in `slot_leases`.
-    pub fn register_slot_lease(
-        &self,
-        slot_id: &str,
-        run_id: &str,
-        wave_index: u32,
-        ttl_mins: u64,
-    ) -> OrcaResult<SlotLeaseRecord> {
-        let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(map_sql_err)?;
-        let now = now_epoch_ms();
-        let ttl_ms = i64::try_from(ttl_mins.saturating_mul(60_000)).unwrap_or(i64::MAX / 2);
-        let expires = now.saturating_add(ttl_ms);
-
-        tx.execute(
-            "INSERT INTO slot_leases(slot_id, run_id, wave_index, status, created_at_ms, lease_expires_at_ms, reclaimed_at_ms)
-             VALUES (?1, ?2, ?3, 'active', ?4, ?5, NULL)
-             ON CONFLICT(slot_id) DO UPDATE SET
-               run_id = excluded.run_id,
-               wave_index = excluded.wave_index,
-               status = 'active',
-               lease_expires_at_ms = excluded.lease_expires_at_ms,
-               reclaimed_at_ms = NULL",
-            params![slot_id, run_id, i64::from(wave_index), now, expires],
-        )
-        .map_err(map_sql_err)?;
-        tx.commit().map_err(map_sql_err)?;
-        Ok(SlotLeaseRecord {
-            slot_id: slot_id.to_string(),
-            run_id: run_id.to_string(),
-            wave_index,
-            status: SlotLeaseStatus::Active,
-            created_at_ms: now,
-            lease_expires_at_ms: expires,
-            reclaimed_at_ms: None,
-        })
-    }
-
-    /// Updates a slot lease status (`committed`, `aborted`, or `reclaimed`).
-    pub fn mark_slot_lease_status(
-        &self,
-        slot_id: &str,
-        status: SlotLeaseStatus,
-    ) -> OrcaResult<()> {
-        let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(map_sql_err)?;
-        let now = now_epoch_ms();
-        let reclaimed_at = if status == SlotLeaseStatus::Reclaimed {
-            Some(now)
-        } else {
-            None
-        };
-        tx.execute(
-            "UPDATE slot_leases SET status = ?1, reclaimed_at_ms = COALESCE(?2, reclaimed_at_ms) WHERE slot_id = ?3",
-            params![status.as_str(), reclaimed_at, slot_id],
-        )
-        .map_err(map_sql_err)?;
-        tx.commit().map_err(map_sql_err)?;
-        Ok(())
-    }
-
-    /// Lists all durable slot leases in `slot_leases`.
-    pub fn list_slot_leases(&self) -> OrcaResult<Vec<SlotLeaseRecord>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT slot_id, run_id, wave_index, status, created_at_ms, lease_expires_at_ms, reclaimed_at_ms
-                 FROM slot_leases ORDER BY slot_id ASC",
-            )
-            .map_err(map_sql_err)?;
-        let rows = stmt
-            .query_map([], parse_slot_lease_row)
-            .map_err(map_sql_err)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(map_sql_err)?);
-        }
-        Ok(out)
-    }
-
-    /// Idempotently inserts or updates a Delivery Saga record keyed by `idempotency_key`.
-    pub fn upsert_delivery_saga(&self, saga: &DeliverySagaRecord) -> OrcaResult<DeliverySagaRecord> {
-        let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(map_sql_err)?;
-        let now = now_epoch_ms();
-        tx.execute(
-            "INSERT INTO delivery_sagas(saga_id, run_id, idempotency_key, branch_name, base_branch, target_remote, commit_sha, pr_url, pr_number, state, action_hash, human_gate_id, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-             ON CONFLICT(idempotency_key) DO UPDATE SET
-               branch_name = excluded.branch_name,
-               base_branch = excluded.base_branch,
-               target_remote = excluded.target_remote,
-               commit_sha = COALESCE(excluded.commit_sha, delivery_sagas.commit_sha),
-               pr_url = COALESCE(excluded.pr_url, delivery_sagas.pr_url),
-               pr_number = COALESCE(excluded.pr_number, delivery_sagas.pr_number),
-               state = excluded.state,
-               human_gate_id = COALESCE(excluded.human_gate_id, delivery_sagas.human_gate_id),
-               updated_at_ms = excluded.updated_at_ms",
-            params![
-                saga.saga_id,
-                saga.run_id,
-                saga.idempotency_key,
-                saga.branch_name,
-                saga.base_branch,
-                saga.target_remote,
-                saga.commit_sha,
-                saga.pr_url,
-                saga.pr_number.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
-                saga.state.as_str(),
-                saga.action_hash,
-                saga.human_gate_id,
-                now,
-            ],
-        )
-        .map_err(map_sql_err)?;
-        let payload = serde_json::json!({
-            "saga_id": saga.saga_id,
-            "idempotency_key": saga.idempotency_key,
-            "branch": saga.branch_name,
-            "state": saga.state.as_str(),
-            "pr_url": saga.pr_url,
-        });
-        append_event_tx(
-            &tx,
-            &saga.run_id,
-            "delivery_saga_updated",
-            None,
-            &payload.to_string(),
-            now,
-        )?;
-        let stored = query_delivery_saga_by_key_tx(&tx, &saga.idempotency_key)?
-            .unwrap_or_else(|| saga.clone());
-        tx.commit().map_err(map_sql_err)?;
-        Ok(stored)
-    }
-
-    /// Loads the most recent `DeliverySagaRecord` for `run_id`, if any.
-    pub fn get_delivery_saga_for_run(&self, run_id: &str) -> OrcaResult<Option<DeliverySagaRecord>> {
-        let conn = self.lock_conn()?;
-        conn.query_row(
-            "SELECT saga_id, run_id, idempotency_key, branch_name, base_branch, target_remote, commit_sha, pr_url, pr_number, state, action_hash, human_gate_id, updated_at_ms
-             FROM delivery_sagas WHERE run_id = ?1 ORDER BY updated_at_ms DESC LIMIT 1",
-            params![run_id],
-            parse_delivery_saga_row,
-        )
-        .optional()
-        .map_err(map_sql_err)
-    }
 }
 
 fn query_run_fsm_tx(
@@ -686,20 +530,6 @@ fn query_run_fsm_tx(
          FROM run_fsm WHERE run_id = ?1",
         params![run_id],
         parse_run_fsm_row,
-    )
-    .optional()
-    .map_err(map_sql_err)
-}
-
-fn query_delivery_saga_by_key_tx(
-    tx: &rusqlite::Transaction<'_>,
-    idempotency_key: &str,
-) -> OrcaResult<Option<DeliverySagaRecord>> {
-    tx.query_row(
-        "SELECT saga_id, run_id, idempotency_key, branch_name, base_branch, target_remote, commit_sha, pr_url, pr_number, state, action_hash, human_gate_id, updated_at_ms
-         FROM delivery_sagas WHERE idempotency_key = ?1",
-        params![idempotency_key],
-        parse_delivery_saga_row,
     )
     .optional()
     .map_err(map_sql_err)
@@ -719,38 +549,5 @@ fn parse_run_fsm_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RunFsmRecord> {
         pending_gate_id: r.get(8)?,
         last_error: r.get(9)?,
         updated_at_ms: r.get(10)?,
-    })
-}
-
-fn parse_slot_lease_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SlotLeaseRecord> {
-    let status_s: String = r.get(3)?;
-    Ok(SlotLeaseRecord {
-        slot_id: r.get(0)?,
-        run_id: r.get(1)?,
-        wave_index: u32::try_from(r.get::<_, i64>(2)?.max(0)).unwrap_or(0),
-        status: SlotLeaseStatus::parse_str(&status_s).unwrap_or(SlotLeaseStatus::Active),
-        created_at_ms: r.get(4)?,
-        lease_expires_at_ms: r.get(5)?,
-        reclaimed_at_ms: r.get(6)?,
-    })
-}
-
-fn parse_delivery_saga_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeliverySagaRecord> {
-    let state_s: String = r.get(9)?;
-    let pr_num: Option<i64> = r.get(8)?;
-    Ok(DeliverySagaRecord {
-        saga_id: r.get(0)?,
-        run_id: r.get(1)?,
-        idempotency_key: r.get(2)?,
-        branch_name: r.get(3)?,
-        base_branch: r.get(4)?,
-        target_remote: r.get(5)?,
-        commit_sha: r.get(6)?,
-        pr_url: r.get(7)?,
-        pr_number: pr_num.and_then(|n| u64::try_from(n).ok()),
-        state: DeliverySagaState::parse_str(&state_s).unwrap_or(DeliverySagaState::Pending),
-        action_hash: r.get(10)?,
-        human_gate_id: r.get(11)?,
-        updated_at_ms: r.get(12)?,
     })
 }

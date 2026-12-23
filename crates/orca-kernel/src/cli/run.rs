@@ -1,0 +1,147 @@
+use std::path::{Path, PathBuf};
+
+use clap::Subcommand;
+use orca_engine::{KernelEngine, RunFsmUpdate, compute_next_action};
+use orca_types::{
+    DEFAULT_LEDGER_PATH, DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, OrcaError, OrcaResult,
+    RunFsmState, WorkspacePolicy,
+};
+use orca_verify::check_policy_drift;
+
+use crate::cli::require_run_id;
+
+#[derive(Debug, Subcommand)]
+pub enum RunCommands {
+    /// Start (or resume) a durable Mealy `RunFsm` for `--run-id` and emit the immediate next action.
+    Start {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        intent: String,
+    },
+    /// Compute the deterministic next valid action $\lambda(s)$ from durable `run_fsm` state.
+    Next {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        intent: Option<String>,
+    },
+    /// Atomically advance `run_fsm` to `--state` after verifying Mealy transition guards.
+    Advance {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        state: String,
+        #[arg(long)]
+        wave: Option<u32>,
+        #[arg(long)]
+        total_waves: Option<u32>,
+        #[arg(long)]
+        round: Option<u32>,
+        #[arg(long)]
+        contract: Option<String>,
+        #[arg(long)]
+        barrier_id: Option<String>,
+        #[arg(long)]
+        gate_id: Option<String>,
+        #[arg(long)]
+        error: Option<String>,
+    },
+    /// Inspect the durable `RunFsmRecord` for `--run-id`.
+    Status,
+}
+
+fn check_optional_drift_warning(
+    repo: &Path,
+    policy: &WorkspacePolicy,
+    pol_src: Option<&Path>,
+) -> Option<String> {
+    if !policy.workflow.require_policy_lock_fresh {
+        return None;
+    }
+    let lock_path = repo.join(DEFAULT_REPO_POLICY_LOCK);
+    if !lock_path.is_file() {
+        return None;
+    }
+    let pol_path = pol_src
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo.join(DEFAULT_REPO_POLICY_TOML));
+    match check_policy_drift(repo, &pol_path, &lock_path) {
+        Ok(rep) if !rep.fresh => Some(format!(
+            "policy drift detected ({} finding(s)); run `orca-kernel policy reconcile` and `policy lock`",
+            rep.findings.len()
+        )),
+        _ => None,
+    }
+}
+
+pub fn handle_run(
+    action: RunCommands,
+    ledger_opt: Option<PathBuf>,
+    run_id_opt: Option<String>,
+    explicit_policy: Option<&Path>,
+) -> OrcaResult<()> {
+    let ledger = ledger_opt.unwrap_or_else(|| PathBuf::from(DEFAULT_LEDGER_PATH));
+    let run_id = require_run_id(run_id_opt)?;
+    let engine = KernelEngine::open(&ledger)?;
+
+    match action {
+        RunCommands::Start { repo, intent } => {
+            let (pol, pol_src) = WorkspacePolicy::load_for_repo(&repo, explicit_policy)?;
+            let rec = engine.ensure_run_fsm(&run_id, &intent)?;
+            let drift = check_optional_drift_warning(&repo, &pol, pol_src.as_deref());
+            let directive = compute_next_action(&rec, &repo, &ledger, &pol, drift);
+            println!("{}", serde_json::to_string_pretty(&directive)?);
+        }
+        RunCommands::Next { repo, intent } => {
+            let (pol, pol_src) = WorkspacePolicy::load_for_repo(&repo, explicit_policy)?;
+            let rec = match engine.get_run_fsm(&run_id)? {
+                Some(r) => r,
+                None => engine.ensure_run_fsm(&run_id, intent.as_deref().unwrap_or(&run_id))?,
+            };
+            let drift = check_optional_drift_warning(&repo, &pol, pol_src.as_deref());
+            let directive = compute_next_action(&rec, &repo, &ledger, &pol, drift);
+            println!("{}", serde_json::to_string_pretty(&directive)?);
+        }
+        RunCommands::Advance {
+            repo,
+            state,
+            wave,
+            total_waves,
+            round,
+            contract,
+            barrier_id,
+            gate_id,
+            error,
+        } => {
+            let next_state = RunFsmState::parse_str(&state).ok_or_else(|| {
+                OrcaError::Validation(format!(
+                    "unknown RunFsmState '{state}': expected idle|bootstrapped|contract_compiled|rfc_verified|wave_dispatched|wave_settled|auditing|quotient_fix|admitted|delivered|cleaned|paused_for_human|aborted"
+                ))
+            })?;
+            let (pol, _) = WorkspacePolicy::load_for_repo(&repo, explicit_policy)?;
+            let rec = engine.advance_run_fsm(
+                &run_id,
+                next_state,
+                pol.workflow.require_shift_left_rfc,
+                RunFsmUpdate {
+                    current_wave: wave,
+                    total_waves,
+                    current_round: round,
+                    contract_path: contract,
+                    active_barrier_id: barrier_id,
+                    pending_gate_id: gate_id,
+                    last_error: error,
+                },
+            )?;
+            println!("{}", serde_json::to_string_pretty(&rec)?);
+        }
+        RunCommands::Status => {
+            let rec = engine.get_run_fsm(&run_id)?.ok_or_else(|| {
+                OrcaError::NotFound(format!("no run_fsm found for run_id '{run_id}'"))
+            })?;
+            println!("{}", serde_json::to_string_pretty(&rec)?);
+        }
+    }
+    Ok(())
+}
