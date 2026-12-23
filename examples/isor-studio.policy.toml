@@ -1,9 +1,9 @@
-# Declarative Policy-as-Data manifest for `isor-studio` (orca-kernel v0.3.0+)
+# Declarative Policy-as-Data manifest for `isor-studio`
 #
 # Separation of Mechanism from Policy (Lampson 1974):
 # All repo-specific topology rules, thin-entrypoint budgets, layer-inversion
-# import guards, soft context budgets, and required pack rosters live here as
-# declarative data — NEVER hardcoded inside the `orca-kernel` binary.
+# import guards, Cargo DAG boundaries, soft context budgets, and required pack
+# rosters live here as declarative data — never hardcoded inside `orca-kernel`.
 #
 # Usage:
 #   cp examples/isor-studio.policy.toml <path/to/isor-studio>/.orca/policy.toml
@@ -29,18 +29,21 @@ crate_patterns = ["*-ui", "*-ui-kit", "*-workspace"]
 path_patterns = ["crates/*-ui/**", "crates/*-workspace/**"]
 tier_tag = "ui"
 owner_role = "frontend"
+provenance = "AGENTS.md#section-1"
 
 [[topology.rules]]
 crate_patterns = ["*-app"]
 path_patterns = ["crates/*-app/**"]
 tier_tag = "glue"
 owner_role = "core"
+provenance = "AGENTS.md#section-1"
 
 [[topology.rules]]
 crate_patterns = ["*-core", "*-protocol", "*-types", "root"]
 path_patterns = ["Cargo.toml", "docs/**", "AGENTS.md"]
 tier_tag = "shared"
 owner_role = "core"
+provenance = "AGENTS.md#section-1"
 
 [radar]
 critical_rt_paths = ["**/src/rt/**", "**/rt/**"]
@@ -53,6 +56,7 @@ path_pattern = "crates/*-app/src/main.rs"
 max_lines = 150
 severity = "p1"
 reason = "thin binary glue entrypoint must stay concise with zero business/DSP logic"
+provenance = "AGENTS.md#section-1"
 
 [[radar.forbidden_imports]]
 rule_id = "RADAR-LAYER-INVERSION"
@@ -95,6 +99,43 @@ model_context_tokens = 200000
 capsule_soft_lines = 400
 audit_shard_diff_lines = 1800
 audit_shard_rendered_lines = 2000
+capsule_token_ratio_bps = 300
+shard_token_ratio_bps = 1200
+
+[workflow]
+require_shift_left_rfc = true
+require_policy_lock_fresh = true
+auto_calibrate_on_complete = true
+controller_role = "lead"
+verifier_role = "audit"
+reliability_role = "ops"
+
+[delivery]
+mode = "local_branch"
+remote = "origin"
+base_branch = "main"
+branch_template = "orca/{run_id}"
+merge_strategy = "squash"
+require_human_gate = true
+require_ci_green = true
+protected_branches = ["main", "master", "release/*"]
+attach_verification_dossier = true
+stacked_branches_for_goal = true
+
+[gc]
+auto_safe_sweep_on_wave_commit = true
+slot_lease_ttl_mins = 120
+retain_last_runs = 20
+target_cache_max_gb = 15
+otel_rotate_mb = 50
+
+[goal]
+max_wall_clock_mins = 120
+max_rounds_per_milestone = 4
+max_stagnant_rounds = 2
+max_token_budget = 2000000
+compact_context_between_milestones = true
+auto_absorb_transient_faults = true
 
 [pack_axioms]
 enforce_clark_wilson_sod = true
