@@ -190,7 +190,7 @@ fn v030_gate_2_custom_non_isor_repo_policy_works_e2e_via_cli_zero_kernel_changes
 
     // Write a completely unrelated 3-team Policy-as-Data manifest (auto-discovered at `.orca/policy.toml`!).
     let custom_policy = r#"
-schema_version = 1
+schema_version = 2
 project_name = "acme-ml-platform"
 
 [topology]

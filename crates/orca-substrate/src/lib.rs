@@ -20,7 +20,7 @@ pub use git_delivery::{
 };
 pub use sandbox::{
     SandboxExecOutput, SandboxMode, SandboxPolicy, detect_kernel_confinement,
-    generate_macos_sbpl_profile, generate_macos_sbpl_profile_with_extras, run_sandboxed_command,
+    generate_macos_sbpl_profile, run_sandboxed_command,
 };
 pub use snapshot::{TreeDiff, TreeSnapshot};
 

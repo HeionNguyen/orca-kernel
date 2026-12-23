@@ -2,11 +2,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use orca_types::{OrcaError, OrcaResult, sha256_hex, sha256_parts};
+use orca_types::{
+    OrcaError, OrcaResult, is_ignored_workspace_rel_path, sha256_hex, sha256_parts,
+};
 use serde::{Deserialize, Serialize};
-
-/// Directories excluded from CoW workspace snapshots and tree hashing.
-const IGNORED_DIRS: &[&str] = &[".git", "target", ".orca-nextgen-state", "node_modules"];
 
 /// Deterministic content-addressed snapshot of all regular files in a workspace tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,10 +92,6 @@ impl TreeSnapshot {
     }
 }
 
-pub(crate) fn is_ignored_dir_name(name: &str) -> bool {
-    IGNORED_DIRS.contains(&name)
-}
-
 fn walk_hash(root: &Path, current: &Path, out: &mut BTreeMap<String, String>) -> OrcaResult<()> {
     let mut entries: Vec<fs::DirEntry> = Vec::new();
     for entry in fs::read_dir(current)? {
@@ -105,27 +100,25 @@ fn walk_hash(root: &Path, current: &Path, out: &mut BTreeMap<String, String>) ->
     entries.sort_by_key(|e| e.file_name());
 
     for entry in entries {
-        let file_name = entry.file_name();
-        let name_str = file_name.to_string_lossy();
         let file_type = entry.file_type()?;
         if file_type.is_symlink() {
             continue;
         }
         let path = entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|e| OrcaError::Io(format!("failed to compute relative path: {e}")))?;
+        let rel_str = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
         if file_type.is_dir() {
-            if is_ignored_dir_name(&name_str) {
+            if is_ignored_workspace_rel_path(&rel_str) {
                 continue;
             }
             walk_hash(root, &path, out)?;
         } else if file_type.is_file() {
-            let rel = path.strip_prefix(root).map_err(|e| {
-                OrcaError::Io(format!("failed to compute relative path: {e}"))
-            })?;
-            let rel_str = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
             let bytes = fs::read(&path)?;
             out.insert(rel_str, sha256_hex(&bytes));
         }

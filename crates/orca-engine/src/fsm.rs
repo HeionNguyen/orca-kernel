@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use orca_types::{
-    DeliveryMode, DeliverySagaRecord, DeliverySagaState, NextActionDirective, NextActionKind,
-    OrcaError, OrcaResult, RunFsmRecord, RunFsmState, SlotLeaseRecord, SlotLeaseStatus,
-    WorkspacePolicy, now_epoch_ms,
+    CapabilityArchetype, DEFAULT_SCHEDULER_DOMAIN, DEFAULT_STATE_DIR, DeliveryMode,
+    DeliverySagaRecord, DeliverySagaState, NextActionDirective, NextActionKind, OrcaError,
+    OrcaResult, RunFsmRecord, RunFsmState, SlotLeaseRecord, SlotLeaseStatus, WorkspacePolicy,
+    now_epoch_ms,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
@@ -31,7 +32,6 @@ pub fn is_legal_transition(
         return from != RunFsmState::Cleaned && from != RunFsmState::Aborted;
     }
     if from == to {
-        // Idempotent self-loop allowed for contract revision, wave updates, or paused state.
         return matches!(
             from,
             RunFsmState::ContractCompiled
@@ -53,7 +53,6 @@ pub fn is_legal_transition(
         (RunFsmState::QuotientFix, RunFsmState::WaveDispatched) => true,
         (RunFsmState::Admitted, RunFsmState::Delivered) => true,
         (RunFsmState::Delivered, RunFsmState::Cleaned) => true,
-        // Human resume edges after escalation or Human Gate approval.
         (RunFsmState::PausedForHuman, RunFsmState::Bootstrapped)
         | (RunFsmState::PausedForHuman, RunFsmState::ContractCompiled)
         | (RunFsmState::PausedForHuman, RunFsmState::RfcVerified)
@@ -66,7 +65,7 @@ pub fn is_legal_transition(
 }
 
 /// Pure deterministic Mealy output function $\lambda(s)$ computing the single next valid action
-/// for `@lead` / `@core` / `@audit` / `@ops` from durable `RunFsmRecord` + active `WorkspacePolicy`.
+/// from durable `RunFsmRecord` + active `WorkspacePolicy` (role names resolved declaratively from policy).
 pub fn compute_next_action(
     record: &RunFsmRecord,
     repo: &Path,
@@ -77,42 +76,58 @@ pub fn compute_next_action(
     let repo_s = repo.display().to_string();
     let ledger_s = ledger.display().to_string();
     let run_id = &record.run_id;
-    let contract_s = record
-        .contract_path
-        .as_deref()
-        .unwrap_or(".orca-nextgen-state/contract.ir.json");
+    let state_dir = DEFAULT_STATE_DIR;
+    let default_contract = format!("{state_dir}/contract.ir.json");
+    let contract_s = record.contract_path.as_deref().unwrap_or(&default_contract);
+    let controller = &policy.workflow.controller_role;
+    let verifier = &policy.workflow.verifier_role;
+    let reliability = &policy.workflow.reliability_role;
+    let domain = DEFAULT_SCHEDULER_DOMAIN;
+
     let mut context_refs = policy.sources.normative_docs.clone();
     if let Some(cp) = &record.contract_path {
         context_refs.push(cp.clone());
     }
 
+    let make = |action_kind: NextActionKind,
+                target_archetype: Option<CapabilityArchetype>,
+                target_role: &str,
+                suggested_commands: Vec<String>,
+                postcondition: String| NextActionDirective {
+        run_id: run_id.clone(),
+        intent: record.intent.clone(),
+        current_state: record.state,
+        action_kind,
+        target_archetype,
+        target_role: target_role.to_string(),
+        suggested_commands,
+        context_refs: context_refs.clone(),
+        postcondition,
+        policy_drift_warning: drift_warning.clone(),
+    };
+
     match record.state {
-        RunFsmState::Idle => NextActionDirective {
-            run_id: run_id.clone(),
-            intent: record.intent.clone(),
-            current_state: record.state,
-            action_kind: NextActionKind::RunKernelCommand,
-            target_role: "lead".to_string(),
-            suggested_commands: vec![
+        RunFsmState::Idle => make(
+            NextActionKind::RunKernelCommand,
+            Some(CapabilityArchetype::Controller),
+            controller,
+            vec![
                 format!("orca-kernel --ledger {ledger_s} --run-id {run_id} dag --repo {repo_s}"),
                 format!(
-                    "orca-kernel --ledger {ledger_s} --run-id {run_id} index --repo {repo_s} --db .orca-nextgen-state/base.facts.db"
+                    "orca-kernel --ledger {ledger_s} --run-id {run_id} index --repo {repo_s} --db {state_dir}/base.facts.db"
                 ),
                 format!(
                     "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state bootstrapped"
                 ),
             ],
-            context_refs,
-            postcondition: "Workspace DAG verified acyclic, symbol index fresh, and RunFsm advanced to `bootstrapped`.".to_string(),
-            policy_drift_warning: drift_warning,
-        },
-        RunFsmState::Bootstrapped => NextActionDirective {
-            run_id: run_id.clone(),
-            intent: record.intent.clone(),
-            current_state: record.state,
-            action_kind: NextActionKind::RunKernelCommand,
-            target_role: "lead".to_string(),
-            suggested_commands: vec![
+            "Workspace DAG verified acyclic, symbol index fresh, and RunFsm advanced to `bootstrapped`."
+                .to_string(),
+        ),
+        RunFsmState::Bootstrapped => make(
+            NextActionKind::RunKernelCommand,
+            Some(CapabilityArchetype::Controller),
+            controller,
+            vec![
                 format!(
                     "orca-kernel --ledger {ledger_s} --run-id {run_id} compile-contract --repo {repo_s} --slice-id {run_id} --base-sha <SHA_BASE> --targets <CRATES> --goal \"{}\" --out {contract_s}",
                     record.intent.replace('"', "'")
@@ -121,40 +136,34 @@ pub fn compute_next_action(
                     "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state contract_compiled --contract {contract_s} --total-waves <N>"
                 ),
             ],
-            context_refs,
-            postcondition: "DAG-ordered, pairwise-disjoint ContractIR compiled and saved; RunFsm advanced to `contract_compiled`.".to_string(),
-            policy_drift_warning: drift_warning,
-        },
+            "DAG-ordered, pairwise-disjoint ContractIR compiled and saved; RunFsm advanced to `contract_compiled`."
+                .to_string(),
+        ),
         RunFsmState::ContractCompiled => {
             if policy.workflow.require_shift_left_rfc {
-                NextActionDirective {
-                    run_id: run_id.clone(),
-                    intent: record.intent.clone(),
-                    current_state: record.state,
-                    action_kind: NextActionKind::DispatchRole,
-                    target_role: "audit".to_string(),
-                    suggested_commands: vec![
+                make(
+                    NextActionKind::DispatchRole,
+                    Some(CapabilityArchetype::AdversarialVerifier),
+                    verifier,
+                    vec![
                         format!(
-                            "orca-kernel --ledger {ledger_s} --run-id {run_id} audit-plan --repo {repo_s} --rfc-contract {contract_s} --out-dir .orca-nextgen-state/rfc"
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} audit-plan --repo {repo_s} --rfc-contract {contract_s} --out-dir {state_dir}/rfc"
                         ),
                         format!(
                             "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state rfc_verified"
                         ),
                     ],
-                    context_refs,
-                    postcondition: "Shift-Left RFC seam check returns `seam_ready = true` (0 P0/P1 seam findings) and RunFsm advances to `rfc_verified`.".to_string(),
-                    policy_drift_warning: drift_warning,
-                }
+                    "Shift-Left RFC seam check returns `seam_ready = true` (0 P0/P1 seam findings) and RunFsm advances to `rfc_verified`."
+                        .to_string(),
+                )
             } else {
-                NextActionDirective {
-                    run_id: run_id.clone(),
-                    intent: record.intent.clone(),
-                    current_state: record.state,
-                    action_kind: NextActionKind::RunKernelCommand,
-                    target_role: "lead".to_string(),
-                    suggested_commands: vec![
+                make(
+                    NextActionKind::RunKernelCommand,
+                    Some(CapabilityArchetype::Controller),
+                    controller,
+                    vec![
                         format!(
-                            "orca-kernel --ledger {ledger_s} --run-id {run_id} dispatch-spec --repo {repo_s} --contract {contract_s} --wave {} --out-dir .orca-nextgen-state/dispatch-w{}",
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} dispatch-spec --repo {repo_s} --contract {contract_s} --wave {} --out-dir {state_dir}/dispatch-w{}",
                             record.current_wave, record.current_wave
                         ),
                         format!(
@@ -162,21 +171,17 @@ pub fn compute_next_action(
                             record.current_wave
                         ),
                     ],
-                    context_refs,
-                    postcondition: "Plane-3 wave dispatch bundle emitted and wave barrier opened.".to_string(),
-                    policy_drift_warning: drift_warning,
-                }
+                    "Plane-3 wave dispatch bundle emitted and wave barrier opened.".to_string(),
+                )
             }
         }
-        RunFsmState::RfcVerified => NextActionDirective {
-            run_id: run_id.clone(),
-            intent: record.intent.clone(),
-            current_state: record.state,
-            action_kind: NextActionKind::RunKernelCommand,
-            target_role: "lead".to_string(),
-            suggested_commands: vec![
+        RunFsmState::RfcVerified => make(
+            NextActionKind::RunKernelCommand,
+            Some(CapabilityArchetype::Controller),
+            controller,
+            vec![
                 format!(
-                    "orca-kernel --ledger {ledger_s} --run-id {run_id} dispatch-spec --repo {repo_s} --contract {contract_s} --wave {} --out-dir .orca-nextgen-state/dispatch-w{}",
+                    "orca-kernel --ledger {ledger_s} --run-id {run_id} dispatch-spec --repo {repo_s} --contract {contract_s} --wave {} --out-dir {state_dir}/dispatch-w{}",
                     record.current_wave, record.current_wave
                 ),
                 format!(
@@ -188,27 +193,21 @@ pub fn compute_next_action(
                     record.current_wave, record.current_wave
                 ),
             ],
-            context_refs,
-            postcondition: "Wave Plane-3 CoW dispatch specs issued to domain bots and atomic barrier opened.".to_string(),
-            policy_drift_warning: drift_warning,
-        },
+            "Wave Plane-3 CoW dispatch specs issued to domain bots and atomic barrier opened."
+                .to_string(),
+        ),
         RunFsmState::WaveDispatched => {
-            let bar = record
-                .active_barrier_id
-                .as_deref()
-                .unwrap_or("bar-w0");
-            NextActionDirective {
-                run_id: run_id.clone(),
-                intent: record.intent.clone(),
-                current_state: record.state,
-                action_kind: NextActionKind::AwaitBarrier,
-                target_role: "lead".to_string(),
-                suggested_commands: vec![
+            let bar = record.active_barrier_id.as_deref().unwrap_or("bar-w0");
+            make(
+                NextActionKind::AwaitBarrier,
+                Some(CapabilityArchetype::Controller),
+                controller,
+                vec![
                     format!(
                         "orca-kernel --ledger {ledger_s} --run-id {run_id} barrier status --barrier-id {bar}"
                     ),
                     format!(
-                        "orca-kernel --ledger {ledger_s} --run-id {run_id} slot commit --state-dir .orca-nextgen-state --repo {repo_s} --manifest .orca-nextgen-state/wave-{}-manifest.json",
+                        "orca-kernel --ledger {ledger_s} --run-id {run_id} slot commit --state-dir {state_dir} --repo {repo_s} --manifest {state_dir}/wave-{}-manifest.json",
                         record.current_wave
                     ),
                     format!(
@@ -216,189 +215,161 @@ pub fn compute_next_action(
                         record.current_wave
                     ),
                 ],
-                context_refs,
-                postcondition: "All wave tasks settled (`barrier_status == fired`) and disjoint CoW slots transactionally committed.".to_string(),
-                policy_drift_warning: drift_warning,
-            }
+                "All wave tasks settled (`barrier_status == fired`) and disjoint CoW slots transactionally committed."
+                    .to_string(),
+            )
         }
         RunFsmState::WaveSettled => {
             let next_wave = record.current_wave + 1;
             if record.total_waves > 0 && next_wave < record.total_waves {
-                NextActionDirective {
-                    run_id: run_id.clone(),
-                    intent: record.intent.clone(),
-                    current_state: record.state,
-                    action_kind: NextActionKind::RunKernelCommand,
-                    target_role: "lead".to_string(),
-                    suggested_commands: vec![
+                make(
+                    NextActionKind::RunKernelCommand,
+                    Some(CapabilityArchetype::Controller),
+                    controller,
+                    vec![
                         format!(
-                            "orca-kernel --ledger {ledger_s} --run-id {run_id} dispatch-spec --repo {repo_s} --contract {contract_s} --wave {next_wave} --out-dir .orca-nextgen-state/dispatch-w{next_wave}"
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} dispatch-spec --repo {repo_s} --contract {contract_s} --wave {next_wave} --out-dir {state_dir}/dispatch-w{next_wave}"
                         ),
                         format!(
                             "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state wave_dispatched --wave {next_wave}"
                         ),
                     ],
-                    context_refs,
-                    postcondition: format!("Advance to topological wave {next_wave} of {}.", record.total_waves),
-                    policy_drift_warning: drift_warning,
-                }
+                    format!(
+                        "Advance to topological wave {next_wave} of {}.",
+                        record.total_waves
+                    ),
+                )
             } else {
-                NextActionDirective {
-                    run_id: run_id.clone(),
-                    intent: record.intent.clone(),
-                    current_state: record.state,
-                    action_kind: NextActionKind::DispatchRole,
-                    target_role: "audit".to_string(),
-                    suggested_commands: vec![
+                make(
+                    NextActionKind::DispatchRole,
+                    Some(CapabilityArchetype::AdversarialVerifier),
+                    verifier,
+                    vec![
                         format!(
-                            "orca-kernel --ledger {ledger_s} --run-id {run_id} audit-plan --repo {repo_s} --base <SHA_BASE> --head HEAD --out-dir .orca-nextgen-state/audit-r{}",
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} audit-plan --repo {repo_s} --base <SHA_BASE> --head HEAD --out-dir {state_dir}/audit-r{}",
                             record.current_round
                         ),
                         format!(
                             "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state auditing"
                         ),
                     ],
-                    context_refs,
-                    postcondition: "Independent adversarial audit shards generated and dispatched to `@audit`.".to_string(),
-                    policy_drift_warning: drift_warning,
-                }
+                    "Independent adversarial audit shards generated and dispatched to verifier."
+                        .to_string(),
+                )
             }
         }
-        RunFsmState::Auditing => NextActionDirective {
-            run_id: run_id.clone(),
-            intent: record.intent.clone(),
-            current_state: record.state,
-            action_kind: NextActionKind::DispatchRole,
-            target_role: "audit".to_string(),
-            suggested_commands: vec![
+        RunFsmState::Auditing => make(
+            NextActionKind::DispatchRole,
+            Some(CapabilityArchetype::AdversarialVerifier),
+            verifier,
+            vec![
                 format!(
-                    "orca-kernel --ledger {ledger_s} --run-id {run_id} audit-reduce --round {} --verdicts .orca-nextgen-state/audit-r{}/verdicts.json --out .orca-nextgen-state/audit-r{}/ship.json --findings-out .orca-nextgen-state/audit-r{}/findings.json",
-                    record.current_round, record.current_round, record.current_round, record.current_round
+                    "orca-kernel --ledger {ledger_s} --run-id {run_id} audit-reduce --round {} --verdicts {state_dir}/audit-r{}/verdicts.json --out {state_dir}/audit-r{}/ship.json --findings-out {state_dir}/audit-r{}/findings.json",
+                    record.current_round,
+                    record.current_round,
+                    record.current_round,
+                    record.current_round
                 ),
                 format!(
                     "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state admitted   # or --state quotient_fix if ChangesRequired"
                 ),
             ],
-            context_refs,
-            postcondition: "Deterministic Gate Ship verdict emitted (`Approved` -> `admitted`, `ChangesRequired` -> `quotient_fix`).".to_string(),
-            policy_drift_warning: drift_warning,
-        },
+            "Deterministic Gate Ship verdict emitted (`Approved` -> `admitted`, `ChangesRequired` -> `quotient_fix`)."
+                .to_string(),
+        ),
         RunFsmState::QuotientFix => {
             let next_round = record.current_round + 1;
-            NextActionDirective {
-                run_id: run_id.clone(),
-                intent: record.intent.clone(),
-                current_state: record.state,
-                action_kind: NextActionKind::RunKernelCommand,
-                target_role: "lead".to_string(),
-                suggested_commands: vec![
+            make(
+                NextActionKind::RunKernelCommand,
+                Some(CapabilityArchetype::Controller),
+                controller,
+                vec![
                     format!(
-                        "orca-kernel --ledger {ledger_s} --run-id {run_id} quotient-fix --contract {contract_s} --findings .orca-nextgen-state/audit-r{}/findings.json --round {next_round} --out .orca-nextgen-state/quotient-r{next_round}.json",
+                        "orca-kernel --ledger {ledger_s} --run-id {run_id} quotient-fix --contract {contract_s} --findings {state_dir}/audit-r{}/findings.json --round {next_round} --out {state_dir}/quotient-r{next_round}.json",
                         record.current_round
                     ),
                     format!(
-                        "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state wave_dispatched --round {next_round} --wave 0 --contract .orca-nextgen-state/quotient-r{next_round}.json"
+                        "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state wave_dispatched --round {next_round} --wave 0 --contract {state_dir}/quotient-r{next_round}.json"
                     ),
                 ],
-                context_refs,
-                postcondition: format!("Narrowed Quotient Fix contract compiled for round {next_round} and dispatched."),
-                policy_drift_warning: drift_warning,
-            }
+                format!(
+                    "Narrowed Quotient Fix contract compiled for round {next_round} and dispatched."
+                ),
+            )
         }
         RunFsmState::Admitted => {
             let needs_remote = policy.delivery.mode != DeliveryMode::LocalBranch;
             let mut cmds = vec![format!(
-                "orca-kernel --ledger {ledger_s} --run-id {run_id} deliver prepare --repo {repo_s} --evidence .orca-nextgen-state/delivery-evidence.json"
+                "orca-kernel --ledger {ledger_s} --run-id {run_id} deliver prepare --repo {repo_s} --evidence {state_dir}/delivery-evidence.json"
             )];
             if needs_remote {
                 cmds.push(format!(
-                    "orca-kernel --ledger {ledger_s} --run-id {run_id} deliver publish --repo {repo_s} --evidence .orca-nextgen-state/delivery-evidence.json --gate-id <HUMAN_GATE_ID>"
+                    "orca-kernel --ledger {ledger_s} --run-id {run_id} deliver publish --repo {repo_s} --evidence {state_dir}/delivery-evidence.json --gate-id <HUMAN_GATE_ID>"
                 ));
             }
             cmds.push(format!(
                 "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state delivered"
             ));
-            NextActionDirective {
-                run_id: run_id.clone(),
-                intent: record.intent.clone(),
-                current_state: record.state,
-                action_kind: NextActionKind::DispatchRole,
-                target_role: "ops".to_string(),
-                suggested_commands: cmds,
-                context_refs,
-                postcondition: "Verified local branch commit created with Crypto Trailers (and GitHub PR synced if policy delivery.mode != local_branch).".to_string(),
-                policy_drift_warning: drift_warning,
-            }
+            make(
+                NextActionKind::DispatchRole,
+                Some(CapabilityArchetype::ReliabilitySteward),
+                reliability,
+                cmds,
+                "Verified local branch commit created with Crypto Trailers (and GitHub PR synced if delivery.mode != local_branch)."
+                    .to_string(),
+            )
         }
         RunFsmState::Delivered => {
             let mut cmds = vec![format!(
-                "orca-kernel --ledger {ledger_s} --run-id {run_id} gc --repo {repo_s} --state-dir .orca-nextgen-state --tier safe"
+                "orca-kernel --ledger {ledger_s} --run-id {run_id} gc --repo {repo_s} --state-dir {state_dir} --tier safe"
             )];
             if policy.workflow.auto_calibrate_on_complete {
                 cmds.push(format!(
-                    "orca-kernel --ledger {ledger_s} --run-id {run_id} calibrate --repo {repo_s} --domain llm-default --apply"
+                    "orca-kernel --ledger {ledger_s} --run-id {run_id} calibrate --repo {repo_s} --domain {domain} --apply"
                 ));
             }
             cmds.push(format!(
                 "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state cleaned"
             ));
-            NextActionDirective {
-                run_id: run_id.clone(),
-                intent: record.intent.clone(),
-                current_state: record.state,
-                action_kind: NextActionKind::DispatchRole,
-                target_role: "ops".to_string(),
-                suggested_commands: cmds,
-                context_refs,
-                postcondition: "Safe lease GC reclaimed temporary slots while preserving warm Cargo caches & ledger; AIMD/RTO calibrated.".to_string(),
-                policy_drift_warning: drift_warning,
-            }
+            make(
+                NextActionKind::DispatchRole,
+                Some(CapabilityArchetype::ReliabilitySteward),
+                reliability,
+                cmds,
+                "Safe lease GC reclaimed temporary slots while preserving warm Cargo caches & ledger; AIMD/RTO calibrated."
+                    .to_string(),
+            )
         }
-        RunFsmState::Cleaned => NextActionDirective {
-            run_id: run_id.clone(),
-            intent: record.intent.clone(),
-            current_state: record.state,
-            action_kind: NextActionKind::Complete,
-            target_role: "lead".to_string(),
-            suggested_commands: vec![format!(
+        RunFsmState::Cleaned => make(
+            NextActionKind::Complete,
+            Some(CapabilityArchetype::Controller),
+            controller,
+            vec![format!(
                 "orca-kernel --ledger {ledger_s} --run-id {run_id} scorecard --format markdown"
             )],
-            context_refs,
-            postcondition: "Run completed cleanly and verified end-to-end.".to_string(),
-            policy_drift_warning: drift_warning,
-        },
+            "Run completed cleanly and verified end-to-end.".to_string(),
+        ),
         RunFsmState::PausedForHuman => {
-            let gate_hint = record
-                .pending_gate_id
-                .as_deref()
-                .unwrap_or("<GATE_ID>");
-            NextActionDirective {
-                run_id: run_id.clone(),
-                intent: record.intent.clone(),
-                current_state: record.state,
-                action_kind: NextActionKind::AwaitHumanGate,
-                target_role: "human".to_string(),
-                suggested_commands: vec![format!(
+            let gate_hint = record.pending_gate_id.as_deref().unwrap_or("<GATE_ID>");
+            make(
+                NextActionKind::AwaitHumanGate,
+                None,
+                "human",
+                vec![format!(
                     "orca-kernel --ledger {ledger_s} --run-id {run_id} deliver approve-gate --gate-id {gate_hint} --action-name <ACTION> --action-hash <HASH> --decided-by <OWNER>"
                 )],
-                context_refs,
-                postcondition: "Owner resolves pending Human Gate or escalation and resumes RunFsm.".to_string(),
-                policy_drift_warning: drift_warning,
-            }
+                "Owner resolves pending Human Gate or escalation and resumes RunFsm.".to_string(),
+            )
         }
-        RunFsmState::Aborted => NextActionDirective {
-            run_id: run_id.clone(),
-            intent: record.intent.clone(),
-            current_state: record.state,
-            action_kind: NextActionKind::Abort,
-            target_role: "ops".to_string(),
-            suggested_commands: vec![format!(
-                "orca-kernel --ledger {ledger_s} --run-id {run_id} gc --repo {repo_s} --state-dir .orca-nextgen-state --tier safe"
+        RunFsmState::Aborted => make(
+            NextActionKind::Abort,
+            Some(CapabilityArchetype::ReliabilitySteward),
+            reliability,
+            vec![format!(
+                "orca-kernel --ledger {ledger_s} --run-id {run_id} gc --repo {repo_s} --state-dir {state_dir} --tier safe"
             )],
-            context_refs,
-            postcondition: "Run aborted; temporary slots safely swept.".to_string(),
-            policy_drift_warning: drift_warning,
-        },
+            "Run aborted; temporary slots safely swept.".to_string(),
+        ),
     }
 }
 

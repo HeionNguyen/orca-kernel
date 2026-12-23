@@ -77,7 +77,7 @@ fn scaffold_three_crate_workspace(repo: &Path) -> OrcaResult<String> {
     fs::write(
         repo.join(".orca/policy.toml"),
         r#"
-schema_version = 1
+schema_version = 2
 project_name = "demo-3plane"
 
 [topology]

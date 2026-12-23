@@ -194,7 +194,7 @@ provenance = "AGENTS.md#L2"
 }
 
 #[test]
-fn v070_p2_gate_1_extract_facts_and_v1_backward_compatibility() -> OrcaResult<()> {
+fn v070_p2_gate_1_extract_facts_and_strict_schema_v2() -> OrcaResult<()> {
     let tmp = TempDir::new()?;
     let repo = tmp.path().join("ws");
     create_demo_rust_workspace(&repo, false)?;
@@ -239,24 +239,32 @@ fn v070_p2_gate_1_extract_facts_and_v1_backward_compatibility() -> OrcaResult<()
             .any(|d| d["rel_path"] == "scripts/repo-gate.sh" && d["kind"] == "gate_script")
     );
 
-    // Verify 100% backward compatibility with legacy v1 policy.toml lacking [sources]/[delivery]/[gc]/[goal].
-    let legacy_v1 = r#"
-schema_version = 1
-project_name = "legacy-rust-app"
+    // Minimal v2 manifest cleanly populates safe governance defaults, while legacy v1 is rejected.
+    let minimal_v2 = r#"
+schema_version = 2
+project_name = "minimal-rust-app"
 
 [topology]
 default_tier = "backend"
 default_owner = "backend"
 "#;
+    let minimal_v2_path = tmp.path().join("minimal_v2.policy.toml");
+    fs::write(&minimal_v2_path, minimal_v2)?;
+    let parsed_v2 = WorkspacePolicy::load_from_path(&minimal_v2_path)?;
+    assert_eq!(parsed_v2.project_name, "minimal-rust-app");
+    assert_eq!(parsed_v2.ecosystem, "rust");
+    assert_eq!(parsed_v2.delivery.mode, DeliveryMode::LocalBranch);
+    assert!(parsed_v2.delivery.require_human_gate);
+    assert!(parsed_v2.workflow.require_policy_lock_fresh);
+    assert_eq!(parsed_v2.goal.max_stagnant_rounds, 2);
+
+    let legacy_v1 = "schema_version = 1\nproject_name = \"old\"\n";
     let legacy_v1_path = tmp.path().join("legacy_v1.policy.toml");
     fs::write(&legacy_v1_path, legacy_v1)?;
-    let parsed_v1 = WorkspacePolicy::load_from_path(&legacy_v1_path)?;
-    assert_eq!(parsed_v1.project_name, "legacy-rust-app");
-    assert_eq!(parsed_v1.ecosystem, "rust");
-    assert_eq!(parsed_v1.delivery.mode, DeliveryMode::LocalBranch);
-    assert!(parsed_v1.delivery.require_human_gate);
-    assert!(parsed_v1.workflow.require_policy_lock_fresh);
-    assert_eq!(parsed_v1.goal.max_stagnant_rounds, 2);
+    assert!(
+        WorkspacePolicy::load_from_path(&legacy_v1_path).is_err(),
+        "legacy schema_version = 1 must be strictly rejected"
+    );
 
     Ok(())
 }

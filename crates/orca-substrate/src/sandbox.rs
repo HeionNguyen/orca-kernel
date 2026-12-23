@@ -103,17 +103,10 @@ fn linux_bwrap_is_usable() -> bool {
     })
 }
 
-/// Generates a complete macOS Seatbelt SBPL profile with unlimited write-footprint rules
-/// (eliminating the legacy 5-path truncation flaw), explicit held-out/secret read denial,
-/// canonical `/private/var` path resolution, external `CARGO_TARGET_DIR` write allowance,
-/// and optional network isolation.
-pub fn generate_macos_sbpl_profile(policy: &SandboxPolicy) -> OrcaResult<String> {
-    generate_macos_sbpl_profile_with_extras(policy, &[])
-}
-
-/// Generates a macOS Seatbelt SBPL profile including explicit external writable directories
-/// (such as per-slot `CARGO_TARGET_DIR` and `SCCACHE_DIR` outside the CoW rollback tree).
-pub fn generate_macos_sbpl_profile_with_extras(
+/// Generates a complete macOS Seatbelt SBPL profile with unlimited write-footprint rules,
+/// explicit held-out/secret read denial, canonical `/private/var` path resolution, external
+/// writable directories (`CARGO_TARGET_DIR`, `SCCACHE_DIR`), and optional network isolation.
+pub fn generate_macos_sbpl_profile(
     policy: &SandboxPolicy,
     extra_write_dirs: &[PathBuf],
 ) -> OrcaResult<String> {

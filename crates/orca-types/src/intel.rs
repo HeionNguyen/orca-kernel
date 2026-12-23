@@ -279,31 +279,6 @@ pub struct SemanticDiffSketch {
     pub coverage_gaps: Vec<CoverageGap>,
 }
 
-/// Legacy M0 compatibility alias retained for clean cross-crate API continuity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct CanonicalSymbol {
-    pub symbol_id: String,
-    pub crate_name: String,
-    pub path: String,
-    pub class: NodeClass,
-    pub signature: String,
-    pub file_rel: String,
-    pub start_line: u32,
-    pub end_line: u32,
-    pub provenance: ProvenanceTier,
-}
-
-/// Compact token-budgeted diff summary passed between waves instead of raw full-file dumps.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct DiffSketch {
-    pub crate_name: String,
-    pub files_touched: Vec<String>,
-    pub public_symbols_changed: Vec<String>,
-    pub lines_added: u32,
-    pub lines_removed: u32,
-    pub candidate_tree_hash: String,
-}
-
 /// Salsa-style Early-Cutoff fingerprint separating public API surface (`interface_sha`) from private body hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CrateFingerprint {

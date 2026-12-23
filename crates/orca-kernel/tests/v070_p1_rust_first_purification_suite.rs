@@ -273,7 +273,7 @@ fn v070_p1_gate_3_cargo_dag_boundary_verifier_catches_manifest_inversions_withou
 
     // Policy declares a Cargo DAG boundary rule forbidding `ui` from depending on `backend` tier.
     let policy = WorkspacePolicy {
-        schema_version: 1,
+        schema_version: 2,
         project_name: "demo-ws".to_string(),
         topology: TopologyPolicy {
             default_tier: "backend".to_string(),

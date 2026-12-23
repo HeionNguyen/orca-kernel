@@ -1,6 +1,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::capability::CapabilityArchetype;
+use crate::error::OrcaError;
+
 /// Deterministic Mealy Run State Machine states persisted in `kernel.sqlite` (`run_fsm`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +97,8 @@ pub struct NextActionDirective {
     pub intent: String,
     pub current_state: RunFsmState,
     pub action_kind: NextActionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_archetype: Option<CapabilityArchetype>,
     pub target_role: String,
     pub suggested_commands: Vec<String>,
     pub context_refs: Vec<String>,
@@ -142,8 +147,34 @@ impl DeliverySagaState {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+struct RawDeliveryEvidence {
+    run_id: String,
+    title: String,
+    #[serde(default)]
+    summary: String,
+    contract_hash: String,
+    #[serde(default)]
+    policy_hash: String,
+    in_toto_chain_hash: String,
+    audit_verdict: String,
+    #[serde(default)]
+    p0_count: u32,
+    #[serde(default)]
+    p1_count: u32,
+    #[serde(default)]
+    touched_crates: Vec<String>,
+    #[serde(default)]
+    convergence_trace: Vec<String>,
+    #[serde(default)]
+    otel_summary: Option<String>,
+}
+
 /// Cryptographic & engineering evidence bundled into Conventional Commit trailers and PR Verification Dossier.
+///
+/// Enforces non-empty cryptographic anchor invariants via `#[serde(try_from = "RawDeliveryEvidence")]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "RawDeliveryEvidence")]
 pub struct DeliveryEvidence {
     pub run_id: String,
     pub title: String,
@@ -165,6 +196,47 @@ pub struct DeliveryEvidence {
     pub convergence_trace: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub otel_summary: Option<String>,
+}
+
+impl TryFrom<RawDeliveryEvidence> for DeliveryEvidence {
+    type Error = OrcaError;
+
+    fn try_from(raw: RawDeliveryEvidence) -> Result<Self, Self::Error> {
+        if raw.run_id.trim().is_empty() {
+            return Err(OrcaError::Validation(
+                "DeliveryEvidence run_id must be non-empty".to_string(),
+            ));
+        }
+        if raw.contract_hash.trim().is_empty() {
+            return Err(OrcaError::Validation(
+                "DeliveryEvidence contract_hash must be non-empty".to_string(),
+            ));
+        }
+        if raw.in_toto_chain_hash.trim().is_empty() {
+            return Err(OrcaError::Validation(
+                "DeliveryEvidence in_toto_chain_hash must be non-empty".to_string(),
+            ));
+        }
+        if raw.audit_verdict.trim().is_empty() {
+            return Err(OrcaError::Validation(
+                "DeliveryEvidence audit_verdict must be non-empty".to_string(),
+            ));
+        }
+        Ok(Self {
+            run_id: raw.run_id,
+            title: raw.title,
+            summary: raw.summary,
+            contract_hash: raw.contract_hash,
+            policy_hash: raw.policy_hash,
+            in_toto_chain_hash: raw.in_toto_chain_hash,
+            audit_verdict: raw.audit_verdict,
+            p0_count: raw.p0_count,
+            p1_count: raw.p1_count,
+            touched_crates: raw.touched_crates,
+            convergence_trace: raw.convergence_trace,
+            otel_summary: raw.otel_summary,
+        })
+    }
 }
 
 /// Durable Delivery Saga row persisted in `kernel.sqlite` (`delivery_sagas`).

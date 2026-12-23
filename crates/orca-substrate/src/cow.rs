@@ -2,10 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use orca_types::{OrcaError, OrcaResult, ProvisionMethod};
+use orca_types::{OrcaError, OrcaResult, ProvisionMethod, is_ignored_workspace_rel_path};
 use serde::{Deserialize, Serialize};
 
-use crate::snapshot::{TreeSnapshot, is_ignored_dir_name};
+use crate::snapshot::TreeSnapshot;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSlotMeta {
@@ -40,7 +40,7 @@ pub struct SlotManager {
 }
 
 impl SlotManager {
-    /// Initializes a `SlotManager` rooted inside `state_root` (e.g. `.orca-nextgen-state`).
+    /// Initializes a `SlotManager` rooted inside `state_root` (e.g. `.orca/state`).
     pub fn new(state_root: impl AsRef<Path>) -> OrcaResult<Self> {
         let base = state_root.as_ref().to_path_buf();
         let slots_base_dir = base.join("slots");
@@ -198,12 +198,12 @@ fn validate_slot_id(slot_id: &str) -> OrcaResult<()> {
     Ok(())
 }
 
-/// Clones `src_root` into `dst_root` excluding `.git`, `target`, and `.orca-nextgen-state`.
+/// Clones `src_root` into `dst_root` excluding `.git`, `target`, `node_modules`, and `.orca/state`.
 /// Uses APFS `clonefile(2)` on macOS, `FICLONE` ioctl on Linux when supported by the FS,
 /// and falls back cleanly to portable recursive copy.
 fn clone_workspace_tree(src_root: &Path, dst_root: &Path) -> OrcaResult<ProvisionMethod> {
     let mut stats = CloneStats::default();
-    clone_dir_recursive(src_root, dst_root, &mut stats)?;
+    clone_dir_recursive(src_root, src_root, dst_root, &mut stats)?;
 
     if stats.apfs_clones > 0 && stats.fallbacks == 0 {
         Ok(ProvisionMethod::ApfsClonefile)
@@ -221,11 +221,15 @@ struct CloneStats {
     fallbacks: u64,
 }
 
-fn clone_dir_recursive(src_dir: &Path, dst_dir: &Path, stats: &mut CloneStats) -> OrcaResult<()> {
+fn clone_dir_recursive(
+    src_root: &Path,
+    src_dir: &Path,
+    dst_dir: &Path,
+    stats: &mut CloneStats,
+) -> OrcaResult<()> {
     for entry in fs::read_dir(src_dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        let name_str = name.to_string_lossy();
         let ft = entry.file_type()?;
         if ft.is_symlink() {
             continue;
@@ -233,11 +237,14 @@ fn clone_dir_recursive(src_dir: &Path, dst_dir: &Path, stats: &mut CloneStats) -
         let src_path = entry.path();
         let dst_path = dst_dir.join(&name);
         if ft.is_dir() {
-            if is_ignored_dir_name(&name_str) {
-                continue;
+            if let Ok(rel) = src_path.strip_prefix(src_root) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if is_ignored_workspace_rel_path(&rel_str) {
+                    continue;
+                }
             }
             fs::create_dir_all(&dst_path)?;
-            clone_dir_recursive(&src_path, &dst_path, stats)?;
+            clone_dir_recursive(src_root, &src_path, &dst_path, stats)?;
         } else if ft.is_file() {
             clone_single_file(&src_path, &dst_path, stats)?;
         }

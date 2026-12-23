@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::dag::WorkspaceDag;
-use crate::fact_store::requires_downstream_invalidation;
+use crate::requires_downstream_invalidation;
 use crate::rust_cst::{ParsedFileFacts, parse_rust_file};
 use crate::stack_resolver::StackGraphResolver;
 use crate::tier1::probe_tier1_capabilities;

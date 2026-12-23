@@ -10,6 +10,7 @@ pub mod policy;
 pub mod policy_triangulation;
 pub mod receipt;
 pub mod telemetry;
+pub mod workspace;
 
 pub use audit::{
     AuditBatchPlan, AuditExecutionPlan, AuditFileDiff, AuditShard, AuditShardKind,
@@ -41,17 +42,16 @@ pub use hash::{
     sha256_parts, sha256_str,
 };
 pub use intel::{
-    ApiChangeKind, CanonicalSymbol, CoverageGap, CrateFingerprint, DiffSketch, DirectedImpactEntry,
-    EdgeKind, InlineHit, NodeClass, NodeSubkind, ProvenanceTier, PublicApiChange,
-    SemanticDiffSketch, SliceLine, SymbolEdge, SymbolNode, ThinSliceResult, Visibility,
-    WildcardMatchSite, WorkspaceCrateNode, WorkspaceDagSnapshot,
+    ApiChangeKind, CoverageGap, CrateFingerprint, DirectedImpactEntry, EdgeKind, InlineHit,
+    NodeClass, NodeSubkind, ProvenanceTier, PublicApiChange, SemanticDiffSketch, SliceLine,
+    SymbolEdge, SymbolNode, ThinSliceResult, Visibility, WildcardMatchSite, WorkspaceCrateNode,
+    WorkspaceDagSnapshot,
 };
 pub use policy::{
-    BudgetPolicy, CargoBoundaryRule, DEFAULT_REPO_POLICY_JSON, DEFAULT_REPO_POLICY_LOCK,
-    DEFAULT_REPO_POLICY_TOML, DeliveryMode, DeliveryPolicy, EntrypointLimitRule,
-    ForbiddenImportRule, GcPolicy, GoalPolicy, MergeStrategy, PackAxiomPolicy, RadarPolicy,
-    SourcesPolicy, TopologyPolicy, TopologyRule, WorkflowPolicy, WorkspacePolicy, estimate_tokens,
-    glob_match,
+    BudgetPolicy, CargoBoundaryRule, DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML,
+    DeliveryMode, DeliveryPolicy, EntrypointLimitRule, ForbiddenImportRule, GcPolicy, GoalPolicy,
+    MergeStrategy, POLICY_SCHEMA_VERSION, PackAxiomPolicy, RadarPolicy, SourcesPolicy,
+    TopologyPolicy, TopologyRule, WorkflowPolicy, WorkspacePolicy, estimate_tokens, glob_match,
 };
 pub use policy_triangulation::{
     CargoWorkspaceLintFacts, EntrypointFact, GitRemoteFact, PolicyDriftFinding, PolicyDriftReport,
@@ -64,6 +64,10 @@ pub use receipt::{
     RadarFinding,
 };
 pub use telemetry::{CalibrationProfile, OtelSpan, RunScorecard, SloStatus};
+pub use workspace::{
+    DEFAULT_FACTS_DB_PATH, DEFAULT_LEDGER_PATH, DEFAULT_RUN_ID, DEFAULT_SCHEDULER_DOMAIN,
+    DEFAULT_STATE_DIR, collect_rs_files, detect_secret_marker, is_ignored_workspace_rel_path,
+};
 
 #[cfg(test)]
 mod tests {
