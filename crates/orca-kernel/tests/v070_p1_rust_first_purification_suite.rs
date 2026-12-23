@@ -25,66 +25,133 @@ fn run_orca(args: &[&str]) -> OrcaResult<(bool, String, String)> {
     ))
 }
 
-fn collect_prod_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> OrcaResult<()> {
+fn collect_files_recursive(
+    dir: &Path,
+    skip_dirs: &[&str],
+    ext_filter: Option<&str>,
+    out: &mut Vec<std::path::PathBuf>,
+) -> OrcaResult<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name();
         let name_s = name.to_string_lossy();
         if path.is_dir() {
-            if name_s == "tests" || name_s == "target" {
+            if skip_dirs.contains(&name_s.as_ref()) {
                 continue;
             }
-            collect_prod_rs_files(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "rs") {
+            collect_files_recursive(&path, skip_dirs, ext_filter, out)?;
+        } else if ext_filter.is_none_or(|ext| path.extension().is_some_and(|e| e == ext)) {
             out.push(path);
         }
     }
     Ok(())
 }
 
+/// Checks for whole-word ASCII identifier token occurrences (e.g. `M0`..`M3`) without flagging `Sha256` or `Miri`.
+fn contains_word_token(haystack: &str, token: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let tlen = token.len();
+    let mut offset = 0usize;
+    while let Some(rel) = haystack[offset..].find(token) {
+        let idx = offset + rel;
+        let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric() && bytes[idx - 1] != b'_';
+        let right_idx = idx + tlen;
+        let right_ok = right_idx >= bytes.len()
+            || (!bytes[right_idx].is_ascii_alphanumeric() && bytes[right_idx] != b'_');
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = idx + tlen;
+    }
+    false
+}
+
 #[test]
 fn v070_p1_gate_1_zero_domain_leakage_and_thin_entrypoint_audit() -> OrcaResult<()> {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let crates_dir = repo_root.join("crates");
-    let mut prod_files = Vec::new();
-    collect_prod_rs_files(&crates_dir, &mut prod_files)?;
+    let mut src_files = Vec::new();
+    collect_files_recursive(&crates_dir, &["tests", "target"], Some("rs"), &mut src_files)?;
     assert!(
-        prod_files.len() >= 25,
-        "expected >= 25 production .rs files under crates/, got {}",
-        prod_files.len()
+        src_files.len() >= 40,
+        "expected >= 40 source .rs files under crates/*/src/, got {}",
+        src_files.len()
     );
 
-    // 1. ZERO project-specific crate names or domain hacks in any production source file under `crates/`.
-    let forbidden_tokens = [
-        "isor_engine",
-        "isor_session",
-        "isor_plugin_host",
-        "isor_plugin_bridge",
+    let bot_packs_dir = repo_root.join("bot-packs");
+    let mut pack_files = Vec::new();
+    collect_files_recursive(&bot_packs_dir, &[], None, &mut pack_files)?;
+    assert!(
+        pack_files.len() >= 24,
+        "expected >= 24 bot-pack files under bot-packs/, got {}",
+        pack_files.len()
+    );
+
+    // 1. ZERO project-specific crate names, audio/UI framework tokens, or legacy shims anywhere
+    //    inside `crates/*/src/**` (INCLUDING embedded #[cfg(test)] blocks!) and `bot-packs/**`.
+    let forbidden_substrings = [
+        "isor_",
+        "isor-",
+        "gpui",
+        "cpal",
+        "midir",
+        "clack_host",
+        "vst3",
+        "rtrb",
+        "rust-desktop-audio",
+        "Orca NextGen",
+        ".orca-nextgen-state",
+        "orca-nextgen-state",
+        "slice10",
+        "slice11",
+        "Slice 10",
+        "Slice 11",
         "\"shm_\"",
         "\"shm\"",
         "\"Shm\"",
         "RADAR-SHM-ALIAS",
+        "v0.2.0",
+        "v0.3.0",
+        "v0.4.0",
+        "v0.5.0",
+        "v0.6.0",
+        "v0.7.0",
     ];
-    for file in &prod_files {
-        let src = fs::read_to_string(file)?;
-        // Strip #[cfg(test)] tail for unit tests embedded inside lib.rs files.
-        let prod_slice = src.split("#[cfg(test)]").next().unwrap_or(&src);
-        for tok in forbidden_tokens {
+    let forbidden_milestone_words = ["M0", "M1", "M2", "M3"];
+
+    for file in src_files.iter().chain(pack_files.iter()) {
+        let content = fs::read_to_string(file)?;
+        for tok in forbidden_substrings {
             assert!(
-                !prod_slice.contains(tok),
-                "domain leakage token `{tok}` found in production file {}",
+                !content.contains(tok),
+                "forbidden token `{tok}` found in {}",
+                file.display()
+            );
+        }
+        for word in forbidden_milestone_words {
+            assert!(
+                !contains_word_token(&content, word),
+                "forbidden milestone tag `{word}` found in {}",
                 file.display()
             );
         }
     }
 
-    // 2. Thin entrypoint discipline: `crates/orca-kernel/src/main.rs` MUST stay <= 150 lines!
+    // 2. Thin entrypoint & dead-code dissolution invariants.
     let main_rs = fs::read_to_string(repo_root.join("crates/orca-kernel/src/main.rs"))?;
     let main_lines = main_rs.lines().count();
     assert!(
         main_lines <= 150,
         "crates/orca-kernel/src/main.rs must be <= 150 lines, got {main_lines}"
+    );
+    assert!(
+        !repo_root.join("crates/orca-kernel/src/cli_ops.rs").exists(),
+        "monolithic cli_ops.rs must remain dissolved into crates/orca-kernel/src/cli/"
+    );
+    assert!(
+        !repo_root.join("crates/orca-types/src/fact_store.rs").exists(),
+        "dead fact_store.rs must remain purged from orca-types"
     );
 
     // 3. Orthogonal `orca-kernel policy init` & `orca-kernel policy schema --example` work cleanly with zero leakage.
@@ -345,6 +412,183 @@ fn v070_p1_gate_3_cargo_dag_boundary_verifier_catches_manifest_inversions_withou
     assert!(lib_hits
         .iter()
         .any(|h| h.class == RadarClass::ScopeOrBoundaryBreach && h.rule_id == "RADAR-DAG-UI-NO-BACKEND"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn v070_p1_gate_4_live_mcp_lens_body_and_range_parity_with_ocap_guard() -> OrcaResult<()> {
+    use orca_intel::StackedFactStore;
+    use orca_kernel::{OcapMcpHandler, OcapSocketServer, OtelTraceWriter, connect_ocap_client};
+    use orca_substrate::{SandboxMode, SlotManager};
+    use orca_types::{CapToken, DEFAULT_HELD_OUT_PREFIX, RoleKind, ToolName, now_epoch_ms};
+    use rmcp::model::CallToolRequestParams;
+
+    fn mcp_req(name: &'static str, val: serde_json::Value) -> CallToolRequestParams {
+        let req = CallToolRequestParams::new(name);
+        match val {
+            serde_json::Value::Object(map) => req.with_arguments(map),
+            _ => req,
+        }
+    }
+
+    let tmp = TempDir::new()?;
+    let sock_dir = tempfile::Builder::new().prefix("p5-").tempdir_in("/tmp")?;
+    let repo = tmp.path().join("repo");
+    let state = tmp.path().join("state");
+
+    fs::create_dir_all(repo.join("crates/core-lib/src"))?;
+    fs::create_dir_all(repo.join("held_out_tests"))?;
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\nmembers = [\"crates/core-lib\"]\n",
+    )?;
+    fs::write(
+        repo.join("crates/core-lib/Cargo.toml"),
+        "[package]\nname = \"core-lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    fs::write(
+        repo.join("crates/core-lib/src/lib.rs"),
+        "pub struct SignalRouter;\n\nimpl SignalRouter {\n    pub fn route_sample(&self, val: i32) -> i32 {\n        let amplified = val.saturating_mul(3);\n        amplified.saturating_add(7)\n    }\n}\n",
+    )?;
+    fs::write(
+        repo.join("held_out_tests/hidden_oracle.rs"),
+        "pub const SECRET_VECTOR: i32 = 1337;\n",
+    )?;
+
+    let slot_mgr = SlotManager::new(&state)?;
+    let slot = slot_mgr.provision_slot("slot-mcp-lens", &repo)?;
+    let store = StackedFactStore::open_base(&slot.slot_root, state.join("base.facts.db"))?;
+    store.index_workspace()?;
+    let otel = OtelTraceWriter::new(state.join("otel.jsonl"))?;
+
+    let token = CapToken::new(
+        "tok-mcp-lens".into(),
+        "run-mcp-lens".into(),
+        "task-mcp-lens".into(),
+        RoleKind::Worker,
+        ToolName::default_tools_for_role(RoleKind::Worker),
+        vec!["crates/core-lib".into()],
+        vec!["crates/core-lib".into()],
+        vec![DEFAULT_HELD_OUT_PREFIX.into()],
+        25,
+        64 * 1024,
+        60,
+        now_epoch_ms() + 300_000,
+        None,
+    )?;
+
+    let handler = OcapMcpHandler::new(
+        token,
+        slot,
+        None,
+        otel,
+        SandboxMode::TransactionalAirlock,
+        false,
+    )
+    .with_fact_store(store);
+    let server = OcapSocketServer::bind(sock_dir.path().join("lens.sock"), handler)?;
+    let client = connect_ocap_client(server.socket_path(), "p5-lens-client").await?;
+
+    // 1. Live MCP `lens` mode="body" returns exact method implementation!
+    let body_res = client
+        .call_tool(mcp_req(
+            "lens",
+            serde_json::json!({
+                "mode": "body",
+                "query": "SignalRouter::route_sample",
+            }),
+        ))
+        .await
+        .map_err(|e| OrcaError::Internal(e.to_string()))?;
+    let body_text = format!("{:?}", body_res.content);
+    assert!(
+        body_text.contains("saturating_mul(3)") && body_text.contains("saturating_add(7)"),
+        "MCP lens mode=body did not return method body: {body_text}"
+    );
+
+    // 2. Live MCP `lens` mode="range" returns exact numbered line range!
+    let range_res = client
+        .call_tool(mcp_req(
+            "lens",
+            serde_json::json!({
+                "mode": "range",
+                "query": "crates/core-lib/src/lib.rs:3-7",
+            }),
+        ))
+        .await
+        .map_err(|e| OrcaError::Internal(e.to_string()))?;
+    let range_text = format!("{:?}", range_res.content);
+    assert!(
+        range_text.contains("impl SignalRouter") && range_text.contains("route_sample"),
+        "MCP lens mode=range did not return expected lines: {range_text}"
+    );
+
+    // 3. OCap Oracle Secrecy: MCP `lens` mode="range" MUST reject `held_out_tests` paths!
+    let held_out_res = client
+        .call_tool(mcp_req(
+            "lens",
+            serde_json::json!({
+                "mode": "range",
+                "query": "held_out_tests/hidden_oracle.rs:1-5",
+            }),
+        ))
+        .await;
+    assert!(
+        held_out_res.is_err(),
+        "MCP lens mode=range MUST reject held_out_tests path via ContextualGuard"
+    );
+
+    let _ = client.cancel().await;
+    server.shutdown();
+    Ok(())
+}
+
+#[test]
+fn v070_p1_gate_5_otel_capsule_span_enforces_policy_budgets_not_hardcoded_400l() -> OrcaResult<()> {
+    use orca_kernel::OtelTraceWriter;
+    use orca_types::OtelSpan;
+
+    let tmp = TempDir::new()?;
+    let trace_path = tmp.path().join("otel.jsonl");
+    let otel = OtelTraceWriter::new(&trace_path)?;
+
+    // 1. 450 lines is ABOVE legacy 400L constant, but WITHIN policy max_lines_budget=600 -> truncated MUST be false!
+    otel.record_capsule_span("run-pol", "t1", "stage.a", 450, 600, 1_800, 6_000, 0)?;
+    // 2. 650 lines EXCEEDS policy max_lines_budget=600 -> truncated MUST be true!
+    otel.record_capsule_span("run-pol", "t2", "stage.b", 650, 600, 2_500, 6_000, 1)?;
+    // 3. 200 lines within line budget, but 7000 tokens EXCEEDS token_budget=6000 -> truncated MUST be true!
+    otel.record_capsule_span("run-pol", "t3", "stage.c", 200, 600, 7_000, 6_000, 0)?;
+
+    let raw = fs::read_to_string(&trace_path)?;
+    let spans: Vec<OtelSpan> = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(spans.len(), 3);
+
+    assert!(spans[0].status_ok);
+    assert_eq!(
+        spans[0].attributes.get("orca.capsule.truncated").map(String::as_str),
+        Some("false")
+    );
+    assert_eq!(
+        spans[0].attributes.get("orca.capsule.line_budget").map(String::as_str),
+        Some("600")
+    );
+
+    assert!(!spans[1].status_ok);
+    assert_eq!(
+        spans[1].attributes.get("orca.capsule.truncated").map(String::as_str),
+        Some("true")
+    );
+
+    assert!(!spans[2].status_ok);
+    assert_eq!(
+        spans[2].attributes.get("orca.capsule.truncated").map(String::as_str),
+        Some("true")
+    );
 
     Ok(())
 }

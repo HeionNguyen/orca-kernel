@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::time::Instant;
 
 use orca_contract::compile_quotient_fix_contract;
@@ -7,9 +8,9 @@ use orca_substrate::{SandboxMode, SlotManager};
 use orca_types::{
     AdmissionVerdict, AssumeGuarantee, AssuranceTier, AuditFileDiff, AuditFinding, AuditShardKind,
     ContractIR, DEFAULT_HELD_OUT_PREFIX, FindingSeverity, FrameSpec, MAX_AUDIT_SHARD_DIFF_LINES,
-    MAX_AUDIT_SHARD_RENDERED_LINES, ObligationIR, OracleEvidence, OracleSpec, OrcaResult,
-    RadarClass, ShardVerdict, ShipVerdict, StageContract, TopologyPolicy, WorkspacePolicy,
-    sha256_str,
+    MAX_AUDIT_SHARD_RENDERED_LINES, ObligationIR, OracleEvidence, OracleSpec, OrcaError,
+    OrcaResult, RadarClass, ShardVerdict, ShipVerdict, StageContract, TopologyPolicy,
+    WorkspacePolicy, sha256_str,
 };
 use orca_verify::{
     mint_in_toto_link, parse_git_diff_u3, partition_directed_audit_shards,
@@ -18,7 +19,21 @@ use orca_verify::{
 };
 use tempfile::TempDir;
 
-const ISOR_STUDIO_PATH: &str = "/home/antigravity/HeionNguyen/isor-studio";
+fn git_cmd(repo: &Path, args: &[&str]) -> OrcaResult<String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .map_err(|e| OrcaError::Io(format!("git failed: {e}")))?;
+    if !out.status.success() {
+        return Err(OrcaError::Internal(format!(
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
 
 fn synthetic_file_diff(rel_path: &str, crate_name: &str, tier_tag: &str, changed_lines: usize) -> AuditFileDiff {
     // Build compact `-U3` hunks representing `changed_lines` additions without bloating test memory.
@@ -131,39 +146,77 @@ fn m2_gate_1_slice10_audit_sharder_reduces_28258l_peak_below_2000l() -> OrcaResu
         );
     }
     eprintln!(
-        "[M2 SLICE-10 REPLAY] total_shards={} (domain={}, seam=1) backend_shards={} peak_rendered={}L (down from 28,258L in v1.4.0!)",
+        "[M2 HIGH-VOLUME SHARDER] total_shards={} (domain={}, seam=1) backend_shards={} peak_rendered={}L",
         shards.len(),
         domain_shards.len(),
         backend_shards.len(),
         peak_rendered
     );
 
-    // Part B: Also run directly on a real multi-slice git diff inside `isor-studio`!
-    let isor_root = Path::new(ISOR_STUDIO_PATH);
-    if isor_root.join(".git").exists() {
-        let real_diffs = parse_git_diff_u3(isor_root, "b0db3bf", "3726304", &isor_policy.topology)?;
-        assert!(!real_diffs.is_empty());
-        let rels: Vec<String> = real_diffs.iter().map(|d| d.rel_path.clone()).collect();
-        let radar = scan_workspace_paths(isor_root, &rels, &isor_policy.radar)?;
-        let real_shards = partition_directed_audit_shards(
-            &real_diffs,
-            None,
-            None,
-            &radar,
-            None,
-            &isor_policy,
-            Some(MAX_AUDIT_SHARD_DIFF_LINES),
-        );
-        let real_peak = real_shards.iter().map(|s| s.total_lines).max().unwrap_or(0);
-        assert!(real_peak < 2000);
-        eprintln!(
-            "[M2 REAL GIT DIFF isor-studio b0db3bf..3726304] files={} shards={} peak_rendered={}L radar_hits={}",
-            real_diffs.len(),
-            real_shards.len(),
-            real_peak,
-            radar.len()
-        );
-    }
+    // Part B: Hermetic multi-tier git diff parsed via `parse_git_diff_u3` + `scan_workspace_paths` + sharder!
+    let tmp = TempDir::new()?;
+    let git_repo = tmp.path().join("multi-tier-git");
+    fs::create_dir_all(git_repo.join("crates/demo-engine/src/rt"))?;
+    fs::create_dir_all(git_repo.join("crates/demo-ui/src"))?;
+    fs::create_dir_all(git_repo.join("crates/demo-app/src"))?;
+    fs::write(
+        git_repo.join("crates/demo-engine/src/rt/dsp.rs"),
+        "pub fn tick(x: f32) -> f32 { x }\n",
+    )?;
+    fs::write(
+        git_repo.join("crates/demo-ui/src/view.rs"),
+        "pub fn label() -> &'static str { \"ok\" }\n",
+    )?;
+    fs::write(
+        git_repo.join("crates/demo-app/src/main.rs"),
+        "fn main() {}\n",
+    )?;
+
+    git_cmd(&git_repo, &["init", "-q"])?;
+    git_cmd(&git_repo, &["config", "user.email", "ci@orca.local"])?;
+    git_cmd(&git_repo, &["config", "user.name", "Orca CI"])?;
+    git_cmd(&git_repo, &["add", "."])?;
+    git_cmd(&git_repo, &["commit", "-q", "-m", "base"])?;
+    let base_sha = git_cmd(&git_repo, &["rev-parse", "HEAD"])?;
+
+    fs::write(
+        git_repo.join("crates/demo-engine/src/rt/dsp.rs"),
+        "pub fn tick(x: f32) -> f32 {\n    let gain = x * 0.5;\n    gain.clamp(-1.0, 1.0)\n}\n",
+    )?;
+    fs::write(
+        git_repo.join("crates/demo-ui/src/view.rs"),
+        "pub fn label() -> &'static str {\n    \"updated\"\n}\n",
+    )?;
+    fs::write(
+        git_repo.join("crates/demo-app/src/main.rs"),
+        "fn main() {\n    let _ = 1 + 1;\n}\n",
+    )?;
+    git_cmd(&git_repo, &["add", "."])?;
+    git_cmd(&git_repo, &["commit", "-q", "-m", "head"])?;
+    let head_sha = git_cmd(&git_repo, &["rev-parse", "HEAD"])?;
+
+    let real_diffs = parse_git_diff_u3(&git_repo, &base_sha, &head_sha, &isor_policy.topology)?;
+    assert_eq!(real_diffs.len(), 3, "expected all 3 modified files in git diff");
+    let rels: Vec<String> = real_diffs.iter().map(|d| d.rel_path.clone()).collect();
+    let radar = scan_workspace_paths(&git_repo, &rels, &isor_policy.radar)?;
+    let real_shards = partition_directed_audit_shards(
+        &real_diffs,
+        None,
+        None,
+        &radar,
+        None,
+        &isor_policy,
+        Some(MAX_AUDIT_SHARD_DIFF_LINES),
+    );
+    let real_peak = real_shards.iter().map(|s| s.total_lines).max().unwrap_or(0);
+    assert!(real_peak > 0 && real_peak < 2000);
+    eprintln!(
+        "[M2 HERMETIC GIT DIFF] files={} shards={} peak_rendered={}L radar_hits={}",
+        real_diffs.len(),
+        real_shards.len(),
+        real_peak,
+        radar.len()
+    );
 
     Ok(())
 }
