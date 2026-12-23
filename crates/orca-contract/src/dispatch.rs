@@ -2,13 +2,13 @@ use std::collections::BTreeSet;
 
 use orca_intel::StackedFactStore;
 use orca_types::{
-    AttenuationRequest, CapToken, ContractIR, ExecutionMode, OrcaError, OrcaResult,
-    PodCommandTemplates, PodDispatchSpec, RoleKind, SchedulerDomainSnapshot, StageContract,
-    ToolName, WaveDispatchBundle, WaveScheduleEntry, WorkspaceDagSnapshot, WorkspacePolicy,
-    now_epoch_ms,
+    AttenuationRequest, CapToken, ContractIR, DEFAULT_STATE_DIR, ExecutionMode, OrcaError,
+    OrcaResult, PodCommandTemplates, PodDispatchSpec, RoleKind, SchedulerDomainSnapshot,
+    StageContract, ToolName, WaveDispatchBundle, WaveScheduleEntry, WorkspaceDagSnapshot,
+    WorkspacePolicy, now_epoch_ms,
 };
 
-use crate::capsule::project_push_capsule_with_policy;
+use crate::capsule::project_push_capsule;
 
 /// Compiles a Plane-3 Ephemeral CoW Pod Dispatch Specification (`Cap_pod ⊑ Cap_domain`) for a single stage.
 ///
@@ -17,7 +17,8 @@ use crate::capsule::project_push_capsule_with_policy;
 ///   and `stage.frame.read_footprint ∪ stage.frame.write_footprint`.
 /// - Denies every `held_out` prefix from BOTH `stage.frame.held_out_oracle_prefixes` AND `policy.topology.held_out_prefixes`.
 /// - Grants strictly `{Lens, EditInFrame, Verify, Checkpoint}` (NEVER `Admit` — Clark-Wilson SoD).
-/// - Derives `max_duration_secs` dynamically from RFC 6298 Adaptive RTO (`snapshot.rto.rto_ms`).
+/// - Derives `max_duration_secs` dynamically from RFC 6298 Adaptive RTO (`snapshot.rto.rto_ms`) and
+///   tool/write caps from `policy.budgets`.
 #[allow(clippy::too_many_arguments)]
 pub fn compile_pod_dispatch_spec(
     run_id: &str,
@@ -39,7 +40,6 @@ pub fn compile_pod_dispatch_spec(
     let adaptive_timeout_secs = snapshot.rto.rto_ms.div_ceil(1_000).max(1);
     let now = now_epoch_ms();
 
-    // Combine held-out read denials from both StageContract and WorkspacePolicy.
     let mut denied_prefixes: BTreeSet<String> = stage
         .frame
         .held_out_oracle_prefixes
@@ -51,10 +51,11 @@ pub fn compile_pod_dispatch_spec(
     }
     let denied_vec: Vec<String> = denied_prefixes.into_iter().collect();
 
-    // Parent Domain Supervisor CapToken (broader domain scope, zero Admit).
     let worker_tools = ToolName::default_tools_for_role(RoleKind::Worker);
     let parent_duration = adaptive_timeout_secs.saturating_mul(2).max(120);
     let parent_expires = now.saturating_add((parent_duration as i64).saturating_mul(2_000));
+    let pod_calls = policy.budgets.pod_max_tool_calls.max(1);
+    let pod_bytes = policy.budgets.pod_max_bytes_written.max(1);
 
     let parent_cap = CapToken::new(
         format!("dom-{owner_role}-w{}-{now}", stage.wave_index),
@@ -65,14 +66,13 @@ pub fn compile_pod_dispatch_spec(
         vec![".".to_string()],
         vec![".".to_string()],
         denied_vec.clone(),
-        500,
-        32 * 1024 * 1024,
+        pod_calls.saturating_mul(2),
+        pod_bytes.saturating_mul(2),
         parent_duration,
         parent_expires,
         None,
     )?;
 
-    // Strictly attenuated child Pod CapToken (`Cap_pod ⊑ Cap_domain`).
     let mut pod_read_roots: BTreeSet<String> = stage.frame.read_footprint.iter().cloned().collect();
     for w in &stage.frame.write_footprint {
         pod_read_roots.insert(w.clone());
@@ -87,14 +87,13 @@ pub fn compile_pod_dispatch_spec(
         read_roots: pod_read_roots.into_iter().collect(),
         write_roots: stage.frame.write_footprint.clone(),
         extra_denied_read_prefixes: denied_vec,
-        max_tool_calls: 250,
-        max_bytes_written: 16 * 1024 * 1024,
+        max_tool_calls: pod_calls,
+        max_bytes_written: pod_bytes,
         max_duration_secs: adaptive_timeout_secs,
         expires_at_ms: pod_expires,
     })?;
 
-    // Project Token-Budgeted Semantic Push Capsule.
-    let capsule = project_push_capsule_with_policy(
+    let capsule = project_push_capsule(
         contract,
         &stage.stage_id,
         store,
@@ -117,14 +116,15 @@ pub fn compile_pod_dispatch_spec(
         .collect();
     let slot_id = format!("pod-w{}-{safe_slot_suffix}", stage.wave_index);
     let wf_csv = stage.frame.write_footprint.join(",");
+    let state_dir = DEFAULT_STATE_DIR;
 
     let commands = PodCommandTemplates {
         slot_provision: format!(
-            "orca-kernel slot provision --state-dir .orca-nextgen-state --slot-id {slot_id} --repo ."
+            "orca-kernel slot provision --state-dir {state_dir} --slot-id {slot_id} --repo ."
         ),
         radar_check: format!("orca-kernel radar --repo . --paths {wf_csv}"),
         mint_receipt: format!(
-            "orca-kernel mint-receipt --contract .orca-nextgen-state/contract.ir.json --stage {} --materials-sha <base> --products-sha <head> --out .orca-nextgen-state/receipts.json",
+            "orca-kernel mint-receipt --contract {state_dir}/contract.ir.json --stage {} --materials-sha <base> --products-sha <head> --out {state_dir}/receipts.json",
             stage.stage_id
         ),
         barrier_settle: format!(

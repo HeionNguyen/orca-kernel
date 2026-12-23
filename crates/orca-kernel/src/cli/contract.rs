@@ -2,13 +2,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use orca_contract::{
-    compile_contract_from_dag, compile_quotient_fix_contract, project_push_capsule_with_policy,
+    compile_contract_from_dag, compile_quotient_fix_contract, project_push_capsule,
     validate_contract_ir,
 };
 use orca_intel::{StackedFactStore, WorkspaceDag};
-use orca_types::{AuditFinding, ContractIR, OrcaResult, WorkspacePolicy};
+use orca_types::{
+    AuditFinding, ContractIR, DEFAULT_LEDGER_PATH, DEFAULT_RUN_ID, OrcaResult, WorkspacePolicy,
+};
 
-use crate::cli::DEFAULT_LEDGER_PATH;
 use crate::cli_ops::{CliTelemetry, dispatch_spec_cli};
 
 pub fn handle_compile_contract(
@@ -82,7 +83,7 @@ pub fn handle_project_capsule(
     let parsed: ContractIR = serde_json::from_str(&fs::read_to_string(contract)?)?;
     let dag = WorkspaceDag::load_from_cargo_metadata(repo)?;
     let store = StackedFactStore::open_base(repo, db)?;
-    let capsule = project_push_capsule_with_policy(
+    let capsule = project_push_capsule(
         &parsed,
         stage,
         &store,
@@ -91,7 +92,14 @@ pub fn handle_project_capsule(
         &pol.budgets,
         max_lines,
     )?;
-    telemetry.record_capsule(stage, capsule.total_lines, capsule.estimated_tokens as u64);
+    telemetry.record_capsule(
+        stage,
+        capsule.total_lines,
+        capsule.max_lines_budget,
+        capsule.estimated_tokens as u64,
+        capsule.token_budget,
+        capsule.elided_semantic_units,
+    );
     if let Some(out_path) = out {
         if let Some(parent) = out_path.parent()
             && !parent.as_os_str().is_empty()
@@ -162,7 +170,7 @@ pub fn handle_dispatch_spec(
     out_dir: Option<&Path>,
 ) -> OrcaResult<()> {
     let ledger_path = ledger.unwrap_or_else(|| PathBuf::from(DEFAULT_LEDGER_PATH));
-    let eff_run_id = run_id.unwrap_or_else(|| "default-run".to_string());
+    let eff_run_id = run_id.unwrap_or_else(|| DEFAULT_RUN_ID.to_string());
     let (pol, _) = WorkspacePolicy::load_for_repo(repo, explicit_policy)?;
     let out = dispatch_spec_cli(
         &ledger_path,

@@ -1,8 +1,6 @@
 use std::fs;
 
-use orca_substrate::{
-    SandboxMode, SandboxPolicy, generate_macos_sbpl_profile_with_extras,
-};
+use orca_substrate::{SandboxMode, SandboxPolicy, generate_macos_sbpl_profile};
 use orca_types::OrcaResult;
 use tempfile::TempDir;
 
@@ -28,7 +26,7 @@ fn macos_sbpl_profile_supports_unlimited_paths_and_denies_held_out() -> OrcaResu
         mode: SandboxMode::StrictKernel,
     };
 
-    let sbpl = generate_macos_sbpl_profile_with_extras(&policy, &[target_dir])?;
+    let sbpl = generate_macos_sbpl_profile(&policy, &[target_dir])?;
     assert!(sbpl.contains("(version 1)"));
     assert!(sbpl.contains("(deny file-write*)"));
     assert!(sbpl.contains("(allow file-write* (literal \"/dev/null\"))"));

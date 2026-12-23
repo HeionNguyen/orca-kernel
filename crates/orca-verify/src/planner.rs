@@ -178,7 +178,7 @@ pub fn build_audit_execution_plan(
     }
 }
 
-/// Shift-Left RFC Seam Check (`v0.6.0`): audits a `ContractIR` against Cargo DAG & `WorkspacePolicy`
+/// Shift-Left RFC Seam Check: audits a `ContractIR` against Cargo DAG & `WorkspacePolicy`
 /// BEFORE parallel domain workers write code, catching cross-tier ordering, guarantee, read-visibility,
 /// and held-out isolation faults at Minute 2 instead of Minute 60!
 pub fn check_rfc_seams(

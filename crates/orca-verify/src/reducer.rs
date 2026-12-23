@@ -2,11 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use orca_types::{
     AuditFinding, FindingSeverity, InTotoLink, RadarFinding, ReducedAuditReport, ShardVerdict,
-    ShipVerdict,
+    ShipVerdict, TopologyPolicy,
 };
 
 use crate::admission::verify_in_toto_chain;
-use crate::sharder::classify_crate_tier_and_owner;
 
 /// Deterministic Audit Reducer & Gate Ship (`S-VAA` Block 5).
 ///
@@ -18,6 +17,7 @@ use crate::sharder::classify_crate_tier_and_owner;
 ///    - `BlockedReceiptChain` if the `in-toto` chain fails verification.
 ///    - `ChangesRequired` if `p0_count > 0 || p1_count > 0`.
 ///    - `Approved` iff `p0_count == 0 && p1_count == 0 && in_toto_chain_valid`.
+#[allow(clippy::too_many_arguments)]
 pub fn reduce_audit_verdicts(
     run_id: &str,
     round: u32,
@@ -26,6 +26,7 @@ pub fn reduce_audit_verdicts(
     in_toto_links: &[InTotoLink],
     expected_base_sha: Option<&str>,
     expected_final_sha: Option<&str>,
+    topology: &TopologyPolicy,
 ) -> ReducedAuditReport {
     // Canonical dedup map: `(rel_path, finding_dedup_key) -> (AuditFinding, owner_role)`
     let mut dedup: BTreeMap<(String, String), (AuditFinding, String)> = BTreeMap::new();
@@ -33,7 +34,7 @@ pub fn reduce_audit_verdicts(
     for sv in shard_verdicts {
         for f in &sv.findings {
             let key = dedup_key(f);
-            let owner = derive_owner_for_finding(&sv.owner_role, &f.rel_path);
+            let owner = derive_owner_for_finding(&sv.owner_role, &f.rel_path, topology);
             merge_finding(&mut dedup, key, f.clone(), owner);
         }
     }
@@ -44,7 +45,7 @@ pub fn reduce_audit_verdicts(
             continue;
         }
         let crate_name = infer_crate(&rf.rel_path);
-        let (_tier, owner) = classify_crate_tier_and_owner(&crate_name, &rf.rel_path);
+        let (_tier, owner) = topology.classify(&crate_name, &rf.rel_path);
         let finding = AuditFinding {
             finding_id: format!("{}:L{}", rf.rule_id, rf.line),
             severity: rf.severity,
@@ -177,12 +178,16 @@ fn merge_finding(
     }
 }
 
-fn derive_owner_for_finding(shard_owner: &str, rel_path: &str) -> String {
+fn derive_owner_for_finding(
+    shard_owner: &str,
+    rel_path: &str,
+    topology: &TopologyPolicy,
+) -> String {
     if shard_owner != "seam" && !shard_owner.is_empty() {
         return shard_owner.to_string();
     }
     let krate = infer_crate(rel_path);
-    let (_tier, owner) = classify_crate_tier_and_owner(&krate, rel_path);
+    let (_tier, owner) = topology.classify(&krate, rel_path);
     owner
 }
 

@@ -16,14 +16,14 @@ use orca_substrate::{
 };
 use orca_types::{
     AssuranceReceipt, AuditFinding, AuditShard, AuditShardKind, BarrierPolicy, BudgetPolicy,
-    CapToken, ContractIR, DEFAULT_HELD_OUT_PREFIX, DEFAULT_REPO_POLICY_TOML, ExecutionMode,
-    FeedbackSignal, InTotoLink, OracleEvidence, OrcaError, OrcaResult, ProvisionMethod, RiskTier,
-    RoleKind, ShardVerdict, ToolName, WorkspacePolicy, now_epoch_ms, sha256_str,
+    CapToken, ContractIR, DEFAULT_HELD_OUT_PREFIX, DEFAULT_REPO_POLICY_TOML, DEFAULT_RUN_ID,
+    DeliveryEvidence, ExecutionMode, FeedbackSignal, GoalRunRecord, InTotoLink, OracleEvidence,
+    OrcaError, OrcaResult, PolicyReconcileReport, ProvisionMethod, RiskTier, RoleKind,
+    RustWorkspaceFacts, ShardVerdict, ToolName, WorkspacePolicy, now_epoch_ms, sha256_str,
 };
 use orca_verify::{
-    build_audit_execution_plan, check_rfc_seams, mint_in_toto_link, parse_git_diff_u3_with_policy,
-    partition_directed_audit_shards_with_policy, scan_cargo_dag_boundaries,
-    scan_workspace_paths_with_policy,
+    build_audit_execution_plan, check_rfc_seams, mint_in_toto_link, parse_git_diff_u3,
+    partition_directed_audit_shards, scan_cargo_dag_boundaries, scan_workspace_paths,
 };
 use schemars::schema_for;
 use serde::Deserialize;
@@ -40,7 +40,7 @@ impl CliTelemetry {
     pub fn new(ledger: Option<PathBuf>, run_id: Option<String>, trace: Option<PathBuf>) -> Self {
         Self {
             ledger,
-            run_id: run_id.unwrap_or_else(|| "default-run".to_string()),
+            run_id: run_id.unwrap_or_else(|| DEFAULT_RUN_ID.to_string()),
             trace,
         }
     }
@@ -85,14 +85,25 @@ impl CliTelemetry {
         }
     }
 
-    pub fn record_capsule(&self, stage_id: &str, total_lines: usize, estimated_tokens: u64) {
+    pub fn record_capsule(
+        &self,
+        stage_id: &str,
+        total_lines: usize,
+        max_lines_budget: usize,
+        estimated_tokens: u64,
+        token_budget: usize,
+        elided_semantic_units: usize,
+    ) {
         if let Some(ledger_path) = &self.ledger
             && let Ok(engine) = KernelEngine::open(ledger_path)
         {
             let payload = serde_json::json!({
                 "stage_id": stage_id,
                 "total_lines": total_lines,
+                "max_lines_budget": max_lines_budget,
                 "estimated_tokens": estimated_tokens,
+                "token_budget": token_budget,
+                "elided_semantic_units": elided_semantic_units,
             });
             let _ = engine.append_custom_event(
                 &self.run_id,
@@ -109,7 +120,10 @@ impl CliTelemetry {
                 stage_id,
                 stage_id,
                 total_lines,
+                max_lines_budget,
                 estimated_tokens,
+                token_budget,
+                elided_semantic_units,
             );
         }
     }
@@ -231,9 +245,33 @@ pub fn emit_schema(kind: &str, include_example: bool) -> OrcaResult<serde_json::
             serde_json::to_value(schema_for!(WorkspacePolicy))?,
             serde_json::to_value(WorkspacePolicy::rust_multi_tier_starter("example-workspace"))?,
         ),
+        "delivery-evidence" => (
+            serde_json::to_value(schema_for!(DeliveryEvidence))?,
+            serde_json::json!({
+                "run_id": "run-001",
+                "title": "feat: verified milestone delivery",
+                "contract_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "receipts_chain_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "audit_verdict": "approved",
+                "p0_count": 0,
+                "p1_count": 0
+            }),
+        ),
+        "facts" => (
+            serde_json::to_value(schema_for!(RustWorkspaceFacts))?,
+            serde_json::json!({}),
+        ),
+        "reconcile" => (
+            serde_json::to_value(schema_for!(PolicyReconcileReport))?,
+            serde_json::json!({}),
+        ),
+        "goal" => (
+            serde_json::to_value(schema_for!(GoalRunRecord))?,
+            serde_json::json!({}),
+        ),
         other => {
             return Err(OrcaError::Validation(format!(
-                "unknown schema kind '{other}': expected contract|verdicts|findings|receipts|assurance-receipt|role|policy"
+                "unknown schema kind '{other}': expected contract|verdicts|findings|receipts|assurance-receipt|role|policy|delivery-evidence|facts|reconcile|goal"
             )));
         }
     };
@@ -249,7 +287,7 @@ pub fn emit_schema(kind: &str, include_example: bool) -> OrcaResult<serde_json::
     }
 }
 
-/// Generates a declarative Policy-as-Data manifest (`.orca/policy.toml` or `.json`) for a repository.
+/// Generates a declarative Policy-as-Data TOML manifest (`.orca/policy.toml`) for a repository.
 pub fn init_policy_cli(
     repo: &Path,
     preset: &str,
@@ -273,9 +311,7 @@ pub fn init_policy_cli(
             pol.project_name = resolved_name;
             pol
         }
-        "rust-multi-tier" | "rust-desktop-audio" => {
-            WorkspacePolicy::rust_multi_tier_starter(resolved_name)
-        }
+        "rust-multi-tier" => WorkspacePolicy::rust_multi_tier_starter(resolved_name),
         other => {
             return Err(OrcaError::Validation(format!(
                 "unsupported policy preset '{other}': expected neutral|rust-multi-tier"
@@ -291,57 +327,18 @@ pub fn init_policy_cli(
     {
         fs::create_dir_all(parent)?;
     }
-
-    let is_json = target_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-
-    if is_json {
-        fs::write(&target_path, serde_json::to_vec_pretty(&policy)?)?;
-    } else {
-        fs::write(&target_path, policy.to_toml_string()?)?;
-    }
+    fs::write(&target_path, policy.to_toml_string()?)?;
 
     Ok(serde_json::json!({
         "out_path": target_path.display().to_string(),
         "preset": preset,
         "project_name": policy.project_name,
-        "format": if is_json { "json" } else { "toml" },
+        "format": "toml",
         "topology_rules": policy.topology.rules.len(),
         "entrypoint_limits": policy.radar.entrypoint_limits.len(),
         "forbidden_imports": policy.radar.forbidden_imports.len(),
         "required_roles": policy.pack_axioms.required_roles,
     }))
-}
-
-/// Parses a `lens --mode range` selector such as `crates/foo/src/lib.rs:10-80`, `:10..80`, or `:10`.
-pub fn parse_range_query(query: &str) -> OrcaResult<(String, u32, u32)> {
-    let Some((path_part, span_part)) = query.rsplit_once(':') else {
-        return Err(OrcaError::Validation(format!(
-            "invalid range query '{query}': expected '<rel_path>:<start>-<end>' (e.g. crates/foo/src/lib.rs:10-80)"
-        )));
-    };
-    let span = span_part.trim();
-    let (start, end) = if let Some((a, b)) = span
-        .split_once("..=")
-        .or_else(|| span.split_once(".."))
-        .or_else(|| span.split_once('-'))
-    {
-        let s: u32 = a.trim().parse().map_err(|_| {
-            OrcaError::Validation(format!("invalid start line '{a}' in range query '{query}'"))
-        })?;
-        let e: u32 = b.trim().parse().map_err(|_| {
-            OrcaError::Validation(format!("invalid end line '{b}' in range query '{query}'"))
-        })?;
-        (s, e)
-    } else {
-        let s: u32 = span.parse().map_err(|_| {
-            OrcaError::Validation(format!("invalid line number '{span}' in range query '{query}'"))
-        })?;
-        (s, s.saturating_add(40))
-    };
-    Ok((path_part.trim().to_string(), start, end))
 }
 
 /// Writes per-shard Markdown files, `shards.json`, and `summary.json` into `out_dir`.
@@ -774,8 +771,10 @@ pub fn run_serve_mcp(
     denied_read: &[String],
     strict_kernel: bool,
     max_seconds: Option<u64>,
+    explicit_policy: Option<&Path>,
     telemetry: &CliTelemetry,
 ) -> OrcaResult<()> {
+    let (pol, _) = WorkspacePolicy::load_for_repo(repo, explicit_policy)?;
     let role = parse_role_kind(role_str)?;
     let allowed_tools = ToolName::default_tools_for_role(role);
     let write_roots = if matches!(role, RoleKind::Auditor | RoleKind::Planner) {
@@ -798,8 +797,8 @@ pub fn run_serve_mcp(
         vec![".".to_string()],
         write_roots,
         denied,
-        500,
-        16 * 1024 * 1024,
+        pol.budgets.pod_max_tool_calls,
+        pol.budgets.pod_max_bytes_written,
         300,
         now + 24 * 3600 * 1000,
         None,
@@ -834,7 +833,8 @@ pub fn run_serve_mcp(
         SandboxMode::TransactionalAirlock
     };
 
-    let mut handler = OcapMcpHandler::new(cap_token, slot, engine, otel, sandbox_mode, false);
+    let mut handler = OcapMcpHandler::new(cap_token, slot, engine, otel, sandbox_mode, false)
+        .with_radar_policy(pol.radar);
     if let Some(db_path) = db {
         let store = StackedFactStore::open_base(repo, db_path)?;
         handler = handler.with_fact_store(store);
@@ -1204,9 +1204,9 @@ pub fn audit_plan_cli(
                 .to_string(),
         )
     })?;
-    let files = parse_git_diff_u3_with_policy(repo, base_ref, head, &policy.topology)?;
+    let files = parse_git_diff_u3(repo, base_ref, head, &policy.topology)?;
     let rels: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
-    let mut radar = scan_workspace_paths_with_policy(repo, &rels, &policy.radar)?;
+    let mut radar = scan_workspace_paths(repo, &rels, &policy.radar)?;
     if !policy.radar.cargo_boundaries.is_empty()
         && repo.join("Cargo.toml").is_file()
         && let Ok(dag) = WorkspaceDag::load_from_cargo_metadata(repo)
@@ -1217,7 +1217,7 @@ pub fn audit_plan_cli(
         Some(p) if p.is_file() => Some(StackedFactStore::open_base(repo, p)?),
         _ => None,
     };
-    let shards = partition_directed_audit_shards_with_policy(
+    let shards = partition_directed_audit_shards(
         &files,
         None,
         None,

@@ -5,7 +5,7 @@ use std::process::Command;
 use orca_types::{OrcaError, OrcaResult, WorkspaceCrateNode, WorkspaceDagSnapshot};
 use serde::Deserialize;
 
-/// Cargo workspace dependency DAG loader & Kahn topological wave scheduler (`S-Glean` M0 foundation).
+/// Cargo workspace dependency DAG loader & Kahn topological wave scheduler (`S-Glean`).
 pub struct WorkspaceDag;
 
 #[derive(Debug, Deserialize)]

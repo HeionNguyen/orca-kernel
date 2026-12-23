@@ -16,7 +16,6 @@
   "allowed_mcp_tools": ["lens", "checkpoint"],
   "cli_subcommands": [
     "policy",
-    "init-policy",
     "deliver",
     "gc",
     "verify-ledger",

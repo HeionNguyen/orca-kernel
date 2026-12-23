@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use orca_engine::{KernelEngine, update_rfc6298_rto};
 use orca_types::{
-    BudgetPolicy, CalibrationProfile, FaultClass, FeedbackSignal, MAX_PUSH_CAPSULE_LINES,
-    OrcaError, OrcaResult, OtelSpan, RunScorecard, SloStatus, TaskStatus, now_epoch_ms, sha256_str,
+    BudgetPolicy, CalibrationProfile, FaultClass, FeedbackSignal, OrcaError, OrcaResult, OtelSpan,
+    RunScorecard, SloStatus, TaskStatus, now_epoch_ms, sha256_str,
 };
 
 /// Thread-safe append-only OpenTelemetry GenAI (`gen_ai.*` v1.37+) JSONL trace sink.
@@ -96,21 +96,33 @@ impl OtelTraceWriter {
         self.record_span(&span)
     }
 
-    /// Records a Push Capsule projection span, flagging truncation if `total_lines > MAX_PUSH_CAPSULE_LINES`.
+    /// Records a Push Capsule projection span evaluated against the active policy's line & token budgets.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_capsule_span(
         &self,
         run_id: &str,
         task_id: &str,
         stage_id: &str,
         total_lines: usize,
+        max_lines_budget: usize,
         estimated_tokens: u64,
+        token_budget: usize,
+        elided_semantic_units: usize,
     ) -> OrcaResult<()> {
         let now = now_epoch_ms();
-        let truncated = total_lines > MAX_PUSH_CAPSULE_LINES;
+        let over_lines = total_lines > max_lines_budget;
+        let over_tokens = estimated_tokens > token_budget as u64;
+        let truncated = over_lines || over_tokens;
         let mut attributes = BTreeMap::new();
         attributes.insert("gen_ai.operation.name".to_string(), "project_capsule".to_string());
         attributes.insert("orca.stage_id".to_string(), stage_id.to_string());
         attributes.insert("orca.capsule.lines".to_string(), total_lines.to_string());
+        attributes.insert("orca.capsule.line_budget".to_string(), max_lines_budget.to_string());
+        attributes.insert("orca.capsule.token_budget".to_string(), token_budget.to_string());
+        attributes.insert(
+            "orca.capsule.elided_units".to_string(),
+            elided_semantic_units.to_string(),
+        );
         attributes.insert("orca.capsule.truncated".to_string(), truncated.to_string());
         attributes.insert(
             "gen_ai.usage.input_tokens".to_string(),
@@ -129,7 +141,9 @@ impl OtelTraceWriter {
             end_time_ms: now,
             status_ok: !truncated,
             error_message: if truncated {
-                Some(format!("capsule exceeded {MAX_PUSH_CAPSULE_LINES}L"))
+                Some(format!(
+                    "capsule exceeded policy budget ({total_lines}/{max_lines_budget}L, {estimated_tokens}/{token_budget} tokens)"
+                ))
             } else {
                 None
             },
@@ -395,7 +409,7 @@ pub fn compute_scorecard(
     })
 }
 
-/// Active SRE Closed-Loop Calibration (`v0.6.0`): computes empirical SLO telemetry (`p50`/`p95` latency,
+/// Active SRE Closed-Loop Calibration: computes empirical SLO telemetry (`p50`/`p95` latency,
 /// tool adherence, error rate, quota pressure) from `kernel.sqlite` + `otel.jsonl` and optionally closes
 /// the feedback loop directly into `KernelEngine::record_scheduler_feedback` (`AIMD` + `RFC 6298 RTO`).
 pub fn compute_calibration_profile(
@@ -448,10 +462,11 @@ pub fn compute_calibration_profile(
             scorecard.quota_429_events, scorecard.usage_limit_collapses
         ));
     }
-    if scorecard.tool_adherence_bps < 8_500 {
+    if scorecard.tool_adherence_bps < budgets.slo_min_tool_adherence_bps {
         sre_findings.push(format!(
-            "DEGRADED: semantic tool adherence {:.2}% is below 85.00% SLO ({} raw fallbacks)",
+            "DEGRADED: semantic tool adherence {:.2}% is below {:.2}% SLO ({} raw fallbacks)",
             f64::from(scorecard.tool_adherence_bps) / 100.0,
+            f64::from(budgets.slo_min_tool_adherence_bps) / 100.0,
             scorecard.raw_fallback_calls
         ));
     }
@@ -461,10 +476,11 @@ pub fn compute_calibration_profile(
             scorecard.capsule_truncation_events
         ));
     }
-    if error_rate_bps > 1_000 {
+    if error_rate_bps > budgets.slo_max_error_rate_bps {
         sre_findings.push(format!(
-            "DEGRADED: span error rate {:.2}% exceeds 10.00% SLO",
-            f64::from(error_rate_bps) / 100.0
+            "DEGRADED: span error rate {:.2}% exceeds {:.2}% SLO",
+            f64::from(error_rate_bps) / 100.0,
+            f64::from(budgets.slo_max_error_rate_bps) / 100.0
         ));
     }
     if p95_span_ms > current_snap.rto.rto_ms {
@@ -489,7 +505,9 @@ pub fn compute_calibration_profile(
     let recommended_signal = if scorecard.quota_429_events > 0 || scorecard.usage_limit_collapses > 0
     {
         FeedbackSignal::Quota429
-    } else if error_rate_bps > 1_500 || p95_span_ms > current_snap.rto.rto_ms {
+    } else if error_rate_bps > budgets.slo_congestion_error_rate_bps
+        || p95_span_ms > current_snap.rto.rto_ms
+    {
         FeedbackSignal::QueueCongestion
     } else {
         FeedbackSignal::CleanWave

@@ -133,17 +133,6 @@ const DESTRUCTIVE_PATTERNS: &[&str] = &[
     "chmod -R 777 /",
 ];
 
-const SECRET_PATTERNS: &[&str] = &[
-    "-----BEGIN PRIVATE KEY-----",
-    "-----BEGIN RSA PRIVATE KEY-----",
-    "-----BEGIN OPENSSH PRIVATE KEY-----",
-    "AKIA",
-    "ghp_",
-    "gho_",
-    "sk-live-",
-    "sk-ant-",
-];
-
 impl QualitativeGuard {
     /// Rejects payloads containing destructive shell primitives or leaked private keys/API tokens.
     pub fn inspect_text(label: &str, text: &str) -> OrcaResult<()> {
@@ -155,13 +144,11 @@ impl QualitativeGuard {
                 });
             }
         }
-        for secret in SECRET_PATTERNS {
-            if contains_secret_marker(text, secret) {
-                return Err(OrcaError::GuardBlocked {
-                    guard: "qualitative".to_string(),
-                    reason: format!("{label} contains suspected secret material matching '{secret}'"),
-                });
-            }
+        if let Some(secret) = orca_types::detect_secret_marker(text) {
+            return Err(OrcaError::GuardBlocked {
+                guard: "qualitative".to_string(),
+                reason: format!("{label} contains suspected secret material matching '{secret}'"),
+            });
         }
         Ok(())
     }
@@ -184,38 +171,6 @@ impl QualitativeGuard {
         }
         Ok(())
     }
-}
-
-fn contains_secret_marker(text: &str, marker: &str) -> bool {
-    if marker == "AKIA" {
-        // Match realistic AWS Access Key ID shape: AKIA + 16 uppercase alphanumerics.
-        for (idx, _) in text.match_indices("AKIA") {
-            let tail = &text[idx + 4..];
-            let count = tail
-                .chars()
-                .take(16)
-                .filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-                .count();
-            if count == 16 {
-                return true;
-            }
-        }
-        return false;
-    }
-    if marker == "ghp_" || marker == "gho_" || marker == "sk-live-" || marker == "sk-ant-" {
-        for (idx, _) in text.match_indices(marker) {
-            let tail = &text[idx + marker.len()..];
-            let token_len = tail
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                .count();
-            if token_len >= 12 {
-                return true;
-            }
-        }
-        return false;
-    }
-    text.contains(marker)
 }
 
 /// Class 4 Guard: Action-hash & expiry-bound Human Gate verifier backed by `KernelEngine`.

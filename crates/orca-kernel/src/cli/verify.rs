@@ -4,17 +4,18 @@ use std::path::{Path, PathBuf};
 use orca_intel::WorkspaceDag;
 use orca_substrate::{SandboxMode, SlotManager, TreeSnapshot};
 use orca_types::{
-    AdmissionVerdict, AssuranceReceipt, ContractIR, InTotoLink, OrcaError, OrcaResult,
-    ShardVerdict, ShipVerdict, WorkspacePolicy,
+    AdmissionVerdict, AssuranceReceipt, ContractIR, DEFAULT_LEDGER_PATH, DEFAULT_RUN_ID,
+    DEFAULT_STATE_DIR, InTotoLink, OrcaError, OrcaResult, ShardVerdict, ShipVerdict,
+    WorkspacePolicy,
 };
 use orca_verify::{
-    FormalTargetSpec, FormalToolKind, FormalVerificationStatus, parse_git_diff_u3_with_policy,
-    partition_directed_audit_shards_with_policy, reduce_audit_verdicts, run_selective_tier_c,
-    scan_cargo_dag_boundaries, scan_workspace_paths_with_policy, verify_assurance_receipt,
+    FormalTargetSpec, FormalToolKind, FormalVerificationStatus, parse_git_diff_u3,
+    partition_directed_audit_shards, reduce_audit_verdicts, run_selective_tier_c,
+    scan_cargo_dag_boundaries, scan_workspace_paths, verify_assurance_receipt,
     verify_in_toto_chain,
 };
 
-use crate::cli::{DEFAULT_LEDGER_PATH, require_run_id};
+use crate::cli::require_run_id;
 use crate::cli_ops::{CliTelemetry, audit_plan_cli, mint_receipt_cli, write_audit_shard_dir};
 
 fn parse_formal_tool(s: &str) -> OrcaResult<FormalToolKind> {
@@ -36,7 +37,7 @@ pub fn handle_radar(
     explicit_policy: Option<&Path>,
 ) -> OrcaResult<()> {
     let (pol, _pol_src) = WorkspacePolicy::load_for_repo(repo, explicit_policy)?;
-    let mut hits = scan_workspace_paths_with_policy(repo, paths, &pol.radar)?;
+    let mut hits = scan_workspace_paths(repo, paths, &pol.radar)?;
     if check_cargo_dag
         && !pol.radar.cargo_boundaries.is_empty()
         && repo.join("Cargo.toml").is_file()
@@ -56,10 +57,12 @@ pub fn handle_tier_c(
     tool: &str,
     harness: String,
     p0_kernel: bool,
+    explicit_policy: Option<&Path>,
     telemetry: &CliTelemetry,
 ) -> OrcaResult<()> {
     let tool_kind = parse_formal_tool(tool)?;
-    let state_dir = repo.join(".orca-nextgen-state/tier-c");
+    let (pol, _pol_src) = WorkspacePolicy::load_for_repo(repo, explicit_policy)?;
+    let state_dir = repo.join(DEFAULT_STATE_DIR).join("tier-c");
     let slot_mgr = SlotManager::new(&state_dir)?;
     let slot = slot_mgr.provision_slot("tier-c-eval", repo)?;
     let spec = FormalTargetSpec {
@@ -79,6 +82,7 @@ pub fn handle_tier_c(
         &spec,
         SandboxMode::TransactionalAirlock,
         true,
+        &pol.radar,
     ))?;
     let status_str = match report.status {
         FormalVerificationStatus::Verified => "verified",
@@ -110,18 +114,17 @@ pub fn handle_audit_shard(
     explicit_policy: Option<&Path>,
 ) -> OrcaResult<()> {
     let (pol, _pol_src) = WorkspacePolicy::load_for_repo(repo, explicit_policy)?;
-    let files = parse_git_diff_u3_with_policy(repo, base, head, &pol.topology)?;
+    let files = parse_git_diff_u3(repo, base, head, &pol.topology)?;
     let rels: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
-    let mut radar = scan_workspace_paths_with_policy(repo, &rels, &pol.radar)?;
+    let mut radar = scan_workspace_paths(repo, &rels, &pol.radar)?;
     if !pol.radar.cargo_boundaries.is_empty()
         && repo.join("Cargo.toml").is_file()
         && let Ok(dag) = WorkspaceDag::load_from_cargo_metadata(repo)
     {
         radar.extend(scan_cargo_dag_boundaries(&dag, &pol));
     }
-    let shards = partition_directed_audit_shards_with_policy(
-        &files, None, None, &radar, None, &pol, max_lines,
-    );
+    let shards =
+        partition_directed_audit_shards(&files, None, None, &radar, None, &pol, max_lines);
     if let Some(dir) = out_dir {
         let summary = write_audit_shard_dir(dir, &shards)?;
         println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -133,6 +136,8 @@ pub fn handle_audit_shard(
 
 #[allow(clippy::too_many_arguments)]
 pub fn handle_audit_reduce(
+    repo: &Path,
+    explicit_policy: Option<&Path>,
     run_id_opt: Option<String>,
     round: u32,
     verdicts: &Path,
@@ -143,6 +148,7 @@ pub fn handle_audit_reduce(
     findings_out: Option<&Path>,
 ) -> OrcaResult<()> {
     let run_id = require_run_id(run_id_opt)?;
+    let (pol, _) = WorkspacePolicy::load_for_repo(repo, explicit_policy)?;
     let shard_verdicts: Vec<ShardVerdict> = serde_json::from_str(&fs::read_to_string(verdicts)?)?;
     let (links, eff_base, eff_final) = match receipts {
         Some(p) => {
@@ -159,6 +165,7 @@ pub fn handle_audit_reduce(
         &links,
         eff_base.as_deref(),
         eff_final.as_deref(),
+        &pol.topology,
     );
     if let Some(out_path) = out {
         if let Some(parent) = out_path.parent()
@@ -233,7 +240,7 @@ pub fn handle_mint_receipt(
     out: &Path,
     telemetry: &CliTelemetry,
 ) -> OrcaResult<()> {
-    let run_id = run_id_opt.unwrap_or_else(|| "default-run".to_string());
+    let run_id = run_id_opt.unwrap_or_else(|| DEFAULT_RUN_ID.to_string());
     let tid = task_id.unwrap_or_else(|| stage.to_string());
     let summary = mint_receipt_cli(
         contract,

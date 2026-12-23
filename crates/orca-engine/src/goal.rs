@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use orca_types::{
-    AuditFinding, CircuitBreakerReason, DeliveryPolicy, GoalMilestoneRecord, GoalMilestoneStatus,
-    GoalRunRecord, GoalRunStatus, GoalTickAction, GoalTickOutcome, LyapunovVector, OrcaError,
-    OrcaResult, WorkspacePolicy, now_epoch_ms, sha256_str,
+    AuditFinding, CircuitBreakerReason, DEFAULT_STATE_DIR, DeliveryPolicy, GoalMilestoneRecord,
+    GoalMilestoneStatus, GoalRunRecord, GoalRunStatus, GoalTickAction, GoalTickOutcome,
+    LyapunovVector, OrcaError, OrcaResult, WorkspacePolicy, now_epoch_ms, sha256_str,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -593,7 +593,7 @@ impl KernelEngine {
                         active_m.run_id
                     ),
                     format!(
-                        "orca-kernel --ledger {ledger_s} --run-id {} quotient-fix --contract .orca-nextgen-state/contract.ir.json --findings .orca-nextgen-state/findings.json --round {next_round}",
+                        "orca-kernel --ledger {ledger_s} --run-id {} quotient-fix --contract {DEFAULT_STATE_DIR}/contract.ir.json --findings {DEFAULT_STATE_DIR}/findings.json --round {next_round}",
                         active_m.run_id
                     ),
                 ],

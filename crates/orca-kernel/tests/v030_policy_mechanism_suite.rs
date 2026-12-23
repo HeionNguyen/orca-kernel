@@ -3,11 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use orca_kernel::{validate_bot_packs, validate_bot_packs_with_policy};
-use orca_types::{OrcaResult, PackAxiomPolicy, RadarClass, WorkspacePolicy};
-use orca_verify::{
-    classify_crate_tier_and_owner_with_policy, scan_source_for_radar, scan_source_with_policy,
-};
+use orca_kernel::validate_bot_packs;
+use orca_types::{OrcaResult, PackAxiomPolicy, RadarClass, RadarPolicy, WorkspacePolicy};
+use orca_verify::scan_source;
 use tempfile::TempDir;
 
 fn orca_bin() -> PathBuf {
@@ -49,17 +47,24 @@ fn write_pack(
     let skill_dir = dir.join("skills").join(skill_slug);
     fs::create_dir_all(&skill_dir)?;
 
+    let archetype = match role_kind {
+        "coordinator" => "controller",
+        "planner" => "reliability_steward",
+        "auditor" | "verifier" => "adversarial_verifier",
+        _ => "domain_executor",
+    };
+
     let role_json = serde_json::json!({
         "id": id,
         "display_name": format!("Custom Role {id}"),
+        "archetype": archetype,
         "role_kind": role_kind,
         "skill_slug": skill_slug,
         "tier_tags": [id],
         "can_read_held_out": can_read_held_out,
         "requires_human_gate": false,
         "allowed_mcp_tools": allowed_tools,
-        "cli_subcommands": ["lens", "radar", "schema"],
-        "max_push_capsule_lines": 600
+        "cli_subcommands": ["lens", "radar", "schema"]
     });
     fs::write(dir.join("role.json"), serde_json::to_vec_pretty(&role_json)?)?;
 
@@ -97,11 +102,12 @@ fn v030_gate_1_isor_studio_example_policy_works_externally_while_neutral_default
     assert_eq!(isor_policy.project_name, "isor-studio");
 
     // 1. Neutral default radar MUST NOT hardcode `isor-app` 150L limit or `isor_engine::` UI bans!
+    let neutral_radar = RadarPolicy::default();
     let mut bloated_main = String::new();
     for i in 0..170 {
         bloated_main.push_str(&format!("// line {i}\n"));
     }
-    let neutral_main_hits = scan_source_for_radar("crates/isor-app/src/main.rs", &bloated_main);
+    let neutral_main_hits = scan_source("crates/isor-app/src/main.rs", &bloated_main, &neutral_radar);
     assert!(
         !neutral_main_hits
             .iter()
@@ -110,7 +116,7 @@ fn v030_gate_1_isor_studio_example_policy_works_externally_while_neutral_default
     );
 
     let bad_ui_src = "use cpal::traits::HostTrait;\nuse isor_engine::AudioEngine;\npub fn x() {}\n";
-    let neutral_ui_hits = scan_source_for_radar("crates/isor-mixer-ui/src/rack.rs", bad_ui_src);
+    let neutral_ui_hits = scan_source("crates/isor-mixer-ui/src/rack.rs", bad_ui_src, &neutral_radar);
     assert!(
         !neutral_ui_hits
             .iter()
@@ -119,7 +125,7 @@ fn v030_gate_1_isor_studio_example_policy_works_externally_while_neutral_default
     );
 
     // 2. Loading external `examples/isor-studio.policy.toml` activates 100% of isor-studio rules!
-    let policy_main_hits = scan_source_with_policy(
+    let policy_main_hits = scan_source(
         "crates/isor-app/src/main.rs",
         &bloated_main,
         &isor_policy.radar,
@@ -130,7 +136,7 @@ fn v030_gate_1_isor_studio_example_policy_works_externally_while_neutral_default
             .any(|h| h.rule_id == "RADAR-ENTRYPOINT-BLOAT")
     );
 
-    let policy_ui_hits = scan_source_with_policy(
+    let policy_ui_hits = scan_source(
         "crates/isor-mixer-ui/src/rack.rs",
         bad_ui_src,
         &isor_policy.radar,
@@ -143,35 +149,27 @@ fn v030_gate_1_isor_studio_example_policy_works_externally_while_neutral_default
 
     // 3. Topology classification via `examples/isor-studio.policy.toml` matches all 4 architectural tiers.
     assert_eq!(
-        classify_crate_tier_and_owner_with_policy(
-            "isor-mixer-ui",
-            "crates/isor-mixer-ui/src/rack.rs",
-            &isor_policy.topology
-        ),
+        isor_policy
+            .topology
+            .classify("isor-mixer-ui", "crates/isor-mixer-ui/src/rack.rs"),
         ("ui".to_string(), "frontend".to_string())
     );
     assert_eq!(
-        classify_crate_tier_and_owner_with_policy(
-            "isor-protocol",
-            "crates/isor-protocol/src/lib.rs",
-            &isor_policy.topology
-        ),
+        isor_policy
+            .topology
+            .classify("isor-protocol", "crates/isor-protocol/src/lib.rs"),
         ("shared".to_string(), "core".to_string())
     );
     assert_eq!(
-        classify_crate_tier_and_owner_with_policy(
-            "isor-app",
-            "crates/isor-app/src/main.rs",
-            &isor_policy.topology
-        ),
+        isor_policy
+            .topology
+            .classify("isor-app", "crates/isor-app/src/main.rs"),
         ("glue".to_string(), "core".to_string())
     );
     assert_eq!(
-        classify_crate_tier_and_owner_with_policy(
-            "isor-engine",
-            "crates/isor-engine/src/lib.rs",
-            &isor_policy.topology
-        ),
+        isor_policy
+            .topology
+            .classify("isor-engine", "crates/isor-engine/src/lib.rs"),
         ("backend".to_string(), "backend".to_string())
     );
 
@@ -282,24 +280,25 @@ skill_advisory_lines = 70
     assert!(schema_json["schema"]["properties"]["topology"].is_object());
     assert!(schema_json["example"]["radar"]["forbidden_imports"].is_array());
 
-    // 2. CLI `init-policy` scaffolds both neutral and rust-desktop-audio presets cleanly.
+    // 2. CLI `policy init` scaffolds rust-multi-tier preset cleanly.
     let scaffold_path = tmp.path().join("generated.policy.toml");
     let (ok, init_out, err) = run_orca(&[
-        "init-policy",
+        "policy",
+        "init",
         "--repo",
         &repo.display().to_string(),
         "--preset",
-        "rust-desktop-audio",
+        "rust-multi-tier",
         "--project-name",
-        "demo-daw",
+        "demo-workspace",
         "--out",
         &scaffold_path.display().to_string(),
     ])?;
-    assert!(ok, "init-policy failed: {err}");
+    assert!(ok, "policy init failed: {err}");
     let init_json: serde_json::Value = serde_json::from_str(&init_out)?;
-    assert_eq!(init_json["project_name"], "demo-daw");
+    assert_eq!(init_json["project_name"], "demo-workspace");
     let reloaded = WorkspacePolicy::load_from_path(&scaffold_path)?;
-    assert_eq!(reloaded.project_name, "demo-daw");
+    assert_eq!(reloaded.project_name, "demo-workspace");
 
     // 3. CLI `radar` auto-discovers `<repo>/.orca/policy.toml` and catches BOTH custom rules!
     let (ok, radar_out, err) = run_orca(&[
@@ -360,6 +359,7 @@ fn v030_gate_3_structural_bot_pack_axioms_support_arbitrary_3_bot_topology_and_s
         .into_iter()
         .map(str::to_string)
         .collect();
+    let default_axioms = PackAxiomPolicy::default();
 
     // Build a valid 3-bot custom topology (`team-api`, `team-ml`, `team-review`) with ZERO hardcoded 6-bot names!
     // Intentionally give `team-api` a 55-line SOUL.md (> 40L advisory) to prove soft advisory telemetry does NOT hard-block!
@@ -395,7 +395,7 @@ fn v030_gate_3_structural_bot_pack_axioms_support_arbitrary_3_bot_topology_and_s
     )?;
 
     // 1. Neutral validation accepts the 3-bot custom roster AND records soft advisories instead of rejecting 55L SOUL / 85L SKILL!
-    let report = validate_bot_packs(&packs_dir, &live_cmds)?;
+    let report = validate_bot_packs(&packs_dir, &live_cmds, &default_axioms)?;
     assert_eq!(report.total_packs, 3);
     assert!(
         report.advisories.len() >= 2,
@@ -412,10 +412,10 @@ fn v030_gate_3_structural_bot_pack_axioms_support_arbitrary_3_bot_topology_and_s
         ],
         ..Default::default()
     };
-    assert!(validate_bot_packs_with_policy(&packs_dir, &live_cmds, &axioms).is_ok());
+    assert!(validate_bot_packs(&packs_dir, &live_cmds, &axioms).is_ok());
 
     axioms.required_roles.push("team-missing".to_string());
-    assert!(validate_bot_packs_with_policy(&packs_dir, &live_cmds, &axioms).is_err());
+    assert!(validate_bot_packs(&packs_dir, &live_cmds, &axioms).is_err());
 
     // 3. Clark-Wilson Separation of Duties violation: mutator (`EditInFrame`) holding `Admit` MUST fail regardless of pack name!
     let sod_dir = tmp.path().join("bad-sod");
@@ -429,7 +429,7 @@ fn v030_gate_3_structural_bot_pack_axioms_support_arbitrary_3_bot_topology_and_s
         10,
         10,
     )?;
-    let sod_err = validate_bot_packs(&sod_dir, &live_cmds);
+    let sod_err = validate_bot_packs(&sod_dir, &live_cmds, &default_axioms);
     assert!(sod_err.is_err(), "Clark-Wilson SoD must reject EditInFrame + Admit");
 
     // 4. Oracle Secrecy violation: mutator (`EditInFrame`) holding `can_read_held_out = true` MUST fail regardless of pack name!
@@ -444,7 +444,7 @@ fn v030_gate_3_structural_bot_pack_axioms_support_arbitrary_3_bot_topology_and_s
         10,
         10,
     )?;
-    let secrecy_err = validate_bot_packs(&secrecy_dir, &live_cmds);
+    let secrecy_err = validate_bot_packs(&secrecy_dir, &live_cmds, &default_axioms);
     assert!(
         secrecy_err.is_err(),
         "Oracle Secrecy must reject EditInFrame + can_read_held_out"

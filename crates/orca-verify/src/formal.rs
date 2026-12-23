@@ -1,15 +1,17 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
 use orca_substrate::{SandboxMode, SlotHandle};
 use orca_types::{
-    FindingSeverity, OracleEvidence, OracleSpec, OrcaResult, RadarFinding,
+    FindingSeverity, OracleEvidence, OracleSpec, OrcaResult, RadarFinding, RadarPolicy,
+    collect_rs_files,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::oracles::probe_advanced_oracle_tools;
-use crate::radar::scan_source_for_radar;
+use crate::radar::scan_workspace_paths;
 use crate::runner::DetachedActivityRunner;
 
 /// Selective Tier C formal & concurrency verification backends (`S-VAA` Block 5).
@@ -72,13 +74,14 @@ pub struct FormalVerificationReport {
 ///
 /// - Non-P0 crates (UI, glue, docs) immediately return `SkippedNonP0` with zero formal overhead.
 /// - P0 kernels always run our 0-token P0 static invariant gate (zero prod panics, zero RT blocking,
-///   zero unsafe SHM zeroing/aliasing), then execute the requested Tier C backend if installed,
+///   zero unsafe raw-memory zeroing/aliasing), then execute the requested Tier C backend if installed,
 ///   or disclose an explicit VCG-style `DowngradedUnavailable` label when absent on the host.
 pub async fn run_selective_tier_c(
     slot: &SlotHandle,
     target: &FormalTargetSpec,
     sandbox_mode: SandboxMode,
     offline: bool,
+    radar_policy: &RadarPolicy,
 ) -> OrcaResult<FormalVerificationReport> {
     if !target.p0_kernel {
         return Ok(FormalVerificationReport {
@@ -95,7 +98,8 @@ pub async fn run_selective_tier_c(
     }
 
     // Always verify P0 static invariants over the crate's `src/` tree first (0 tokens, < 5 ms).
-    let p0_radar_findings = scan_crate_src_for_p0(&slot.slot_root, &target.crate_root_rel)?;
+    let p0_radar_findings =
+        scan_crate_src_for_p0(&slot.slot_root, &target.crate_root_rel, radar_policy)?;
     let p0_static_invariants_clean = !p0_radar_findings
         .iter()
         .any(|f| f.severity == FindingSeverity::P0);
@@ -237,38 +241,21 @@ fn crate_has_loom_feature(slot_root: &Path, crate_root_rel: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn scan_crate_src_for_p0(slot_root: &Path, crate_root_rel: &str) -> OrcaResult<Vec<RadarFinding>> {
+fn scan_crate_src_for_p0(
+    slot_root: &Path,
+    crate_root_rel: &str,
+    radar_policy: &RadarPolicy,
+) -> OrcaResult<Vec<RadarFinding>> {
     let src_dir = if crate_root_rel == "." {
         slot_root.join("src")
     } else {
         slot_root.join(crate_root_rel).join("src")
     };
-    let mut findings = Vec::new();
     if !src_dir.is_dir() {
-        return Ok(findings);
+        return Ok(Vec::new());
     }
-    walk_src_radar(slot_root, &src_dir, &mut findings)?;
-    Ok(findings)
-}
-
-fn walk_src_radar(root: &Path, dir: &Path, out: &mut Vec<RadarFinding>) -> OrcaResult<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let ft = entry.file_type()?;
-        if ft.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if ft.is_dir() {
-            walk_src_radar(root, &path, out)?;
-        } else if ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("rs") {
-            let rel = path
-                .strip_prefix(root)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-            let src = fs::read_to_string(&path)?;
-            out.extend(scan_source_for_radar(&rel, &src));
-        }
-    }
-    Ok(())
+    let mut rs_paths = BTreeSet::new();
+    collect_rs_files(slot_root, &src_dir, &mut rs_paths)?;
+    let paths: Vec<String> = rs_paths.into_iter().collect();
+    scan_workspace_paths(slot_root, &paths, radar_policy)
 }

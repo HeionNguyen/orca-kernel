@@ -2,13 +2,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use orca_contract::project_push_capsule_with_policy;
+use orca_contract::project_push_capsule;
 use orca_intel::StackedFactStore;
 use orca_types::{
     AssumeGuarantee, AssuranceTier, AuditFileDiff, AuditShardKind, BudgetPolicy, ContractIR,
     FrameSpec, ObligationIR, OracleSpec, OrcaResult, RiskTier, StageContract, WorkspacePolicy,
 };
-use orca_verify::{compute_file_risk_profile, partition_directed_audit_shards_with_policy};
+use orca_verify::{compute_file_risk_profile, partition_directed_audit_shards};
 use tempfile::TempDir;
 
 fn orca_bin() -> PathBuf {
@@ -111,7 +111,7 @@ fn v050_gate_1_semantic_token_capsule_scales_with_model_window_and_folds_pull_ha
         capsule_soft_lines: 300,
         ..BudgetPolicy::default()
     };
-    let cap_tight = project_push_capsule_with_policy(
+    let cap_tight = project_push_capsule(
         &contract,
         "stage-demo",
         &store,
@@ -146,7 +146,7 @@ fn v050_gate_1_semantic_token_capsule_scales_with_model_window_and_folds_pull_ha
         capsule_soft_lines: 800,
         ..BudgetPolicy::default()
     };
-    let cap_wide = project_push_capsule_with_policy(
+    let cap_wide = project_push_capsule(
         &contract,
         "stage-demo",
         &store,
@@ -216,7 +216,7 @@ fn v050_gate_2_risk_weighted_audit_scoring_and_atomic_hunk_pull_handles() -> Orc
         provenance: None,
     });
 
-    let shards = partition_directed_audit_shards_with_policy(
+    let shards = partition_directed_audit_shards(
         &[low_risk_file, high_risk_file],
         None,
         None,
@@ -264,7 +264,7 @@ fn v050_gate_2_risk_weighted_audit_scoring_and_atomic_hunk_pull_handles() -> Orc
         removed_lines: 0,
         hunks_u3: big_hunks,
     };
-    let tight_shards = partition_directed_audit_shards_with_policy(
+    let tight_shards = partition_directed_audit_shards(
         &[big_file],
         None,
         None,

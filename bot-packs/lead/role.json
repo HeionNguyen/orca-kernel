@@ -14,7 +14,6 @@
     "run",
     "goal",
     "policy",
-    "init-policy",
     "dag",
     "index",
     "compile-contract",

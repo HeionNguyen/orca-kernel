@@ -20,17 +20,12 @@ pub use planner::{build_audit_execution_plan, check_rfc_seams};
 pub use policy_reconcile::{
     build_policy_lockfile, check_policy_drift, reconcile_policy_against_rust_facts,
 };
-pub use radar::{
-    scan_cargo_dag_boundaries, scan_source_for_radar, scan_source_with_policy,
-    scan_workspace_paths_for_radar, scan_workspace_paths_with_policy,
-};
+pub use radar::{scan_cargo_dag_boundaries, scan_source, scan_workspace_paths};
 pub use reducer::reduce_audit_verdicts;
 pub use runner::DetachedActivityRunner;
 pub use sharder::{
-    classify_crate_tier_and_owner, classify_crate_tier_and_owner_with_policy,
-    compute_file_risk_profile, parse_git_diff_u3, parse_git_diff_u3_with_policy,
-    parse_unified_diff_text, parse_unified_diff_text_with_policy, partition_directed_audit_shards,
-    partition_directed_audit_shards_with_policy,
+    compute_file_risk_profile, parse_git_diff_u3, parse_unified_diff_text,
+    partition_directed_audit_shards,
 };
 
 #[cfg(test)]
@@ -40,7 +35,7 @@ mod tests {
     use orca_substrate::{SandboxMode, SlotManager, TreeSnapshot};
     use orca_types::{
         AdmissionVerdict, AssumeGuarantee, AssuranceTier, FrameSpec, ObligationIR, OracleSpec,
-        OrcaResult, RadarClass, StageContract,
+        OrcaResult, RadarClass, RadarPolicy, StageContract,
     };
     use tempfile::TempDir;
 
@@ -141,12 +136,12 @@ mod tests {
     }
 
     #[test]
-    fn radar_catches_slice10_p0_unsafe_rt_and_ignores_cfg_test() {
+    fn radar_catches_p0_unsafe_rt_and_ignores_cfg_test() {
         let src = r#"
 pub fn bad_rt() {
     let val = Some(1).unwrap();
     let _ = in_use.fetch_add(1, Ordering::AcqRel);
-    unsafe { std::ptr::write_bytes(shm_ptr, 0, 1); }
+    unsafe { std::ptr::write_bytes(raw_ptr, 0, 1); }
     let _ = Box::new(val);
 }
 
@@ -158,12 +153,11 @@ mod tests {
     }
 }
 "#;
-        let hits = scan_source_for_radar("crates/isor-plugin-host/src/rt/slot.rs", src);
+        let hits = scan_source("crates/demo-rt/src/rt/slot.rs", src, &RadarPolicy::default());
         assert!(hits.iter().any(|h| h.class == RadarClass::PanicInProd));
         assert!(hits.iter().any(|h| h.rule_id == "RADAR-RT-FETCH-ADD-CLAIM"));
         assert!(hits.iter().any(|h| h.rule_id == "RADAR-UNSAFE-ZERO"));
         assert!(hits.iter().any(|h| h.class == RadarClass::BlockingInAsyncOrRt));
-        // Unit test `.unwrap()` on line 13 MUST NOT be flagged!
         assert!(!hits.iter().any(|h| h.line >= 10));
     }
 }

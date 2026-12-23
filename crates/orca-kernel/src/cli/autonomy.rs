@@ -13,14 +13,14 @@ use orca_substrate::{
     sync_github_pr,
 };
 use orca_types::{
-    AuditFinding, DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, DeliveryEvidence,
-    DeliveryMode, DeliveryResult, DeliverySagaRecord, DeliverySagaState, FindingSeverity, GcTier,
-    LyapunovVector, OrcaError, OrcaResult, RunFsmState, SlotLeaseStatus, WorkspacePolicy,
-    now_epoch_ms, sha256_parts,
+    AuditFinding, DEFAULT_LEDGER_PATH, DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML,
+    DEFAULT_RUN_ID, DeliveryEvidence, DeliveryMode, DeliveryResult, DeliverySagaRecord,
+    DeliverySagaState, FindingSeverity, GcTier, LyapunovVector, OrcaError, OrcaResult,
+    RunFsmState, SlotLeaseStatus, WorkspacePolicy, now_epoch_ms, sha256_parts,
 };
 use orca_verify::check_policy_drift;
 
-use crate::cli::{DEFAULT_LEDGER_PATH, require_run_id};
+use crate::cli::require_run_id;
 
 #[derive(Debug, Subcommand)]
 pub enum RunCommands {
@@ -228,7 +228,7 @@ pub fn handle_deliver(
             decided_by,
             ttl_mins,
         } => {
-            let run_id = run_id_opt.unwrap_or_else(|| "default-run".to_string());
+            let run_id = run_id_opt.unwrap_or_else(|| DEFAULT_RUN_ID.to_string());
             let now = now_epoch_ms();
             let ttl_ms = i64::try_from(ttl_mins.saturating_mul(60_000)).unwrap_or(3_600_000);
             let expires = now.saturating_add(ttl_ms);
@@ -566,7 +566,7 @@ pub enum GoalCommands {
         goal_id: String,
         #[arg(long)]
         title: String,
-        /// Ordered comma-separated or repeated milestone titles (e.g. `"Slice 10,Slice 11"`).
+        /// Ordered comma-separated or repeated milestone titles (e.g. `"milestone-1,milestone-2"`).
         #[arg(long, required = true, value_delimiter = ',', num_args = 1..)]
         milestones: Vec<String>,
     },

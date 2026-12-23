@@ -6,7 +6,7 @@ use orca_types::{
     CargoBoundaryRule, FindingSeverity, ForbiddenImportRule, OrcaError, OrcaResult, RadarClass,
     RadarPolicy, TopologyPolicy, TopologyRule, WorkspacePolicy,
 };
-use orca_verify::{scan_cargo_dag_boundaries, scan_source_with_policy};
+use orca_verify::{scan_cargo_dag_boundaries, scan_source};
 use tempfile::TempDir;
 
 fn orca_bin() -> &'static str {
@@ -172,7 +172,7 @@ mod tests {
     }
 }
 "##;
-    let clean_hits = scan_source_with_policy("crates/demo-ui/src/clean.rs", clean_with_traps, &policy);
+    let clean_hits = scan_source("crates/demo-ui/src/clean.rs", clean_with_traps, &policy);
     assert!(
         clean_hits.is_empty(),
         "CST radar produced false positives on strings/comments/cfg(test): {clean_hits:?}"
@@ -196,7 +196,7 @@ pub fn bad_ui(opt: Option<u32>, code: u8) -> u32 {
     }
 }
 "#;
-    let ui_hits = scan_source_with_policy("crates/demo-ui/src/bad.rs", buggy_ui, &policy);
+    let ui_hits = scan_source("crates/demo-ui/src/bad.rs", buggy_ui, &policy);
     assert!(
         ui_hits.iter().any(|h| h.rule_id == "RADAR-LAYER-INVERSION"),
         "expected multi-line grouped `use cpal::{{...}}` hit, got: {ui_hits:?}"
@@ -224,7 +224,7 @@ pub fn rt_tick(ptr: *mut u8, lock: &std::sync::Mutex<u32>) {
     }
 }
 "#;
-    let rt_hits = scan_source_with_policy("crates/demo-engine/src/rt/node.rs", buggy_rt, &policy);
+    let rt_hits = scan_source("crates/demo-engine/src/rt/node.rs", buggy_rt, &policy);
     assert!(rt_hits.iter().any(|h| h.rule_id == "RADAR-RT-ALLOC-OR-BLOCK"));
     assert!(rt_hits.iter().any(|h| h.rule_id == "RADAR-UNSAFE-MUT-ALIAS"));
     assert!(rt_hits.iter().any(|h| h.rule_id == "RADAR-UNSAFE-ZERO"));

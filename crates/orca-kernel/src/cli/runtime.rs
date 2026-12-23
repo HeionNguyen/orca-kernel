@@ -5,17 +5,18 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use orca_engine::KernelEngine;
 use orca_intel::extract_rust_workspace_facts;
-use orca_kernel::botpacks::validate_bot_packs_with_policy;
+use orca_kernel::botpacks::validate_bot_packs;
 use orca_kernel::otel::compute_scorecard;
 use orca_types::{
-    DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, OrcaError, OrcaResult, SlotLeaseStatus,
+    DEFAULT_LEDGER_PATH, DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, DEFAULT_RUN_ID,
+    DEFAULT_SCHEDULER_DOMAIN, DEFAULT_STATE_DIR, OrcaError, OrcaResult, SlotLeaseStatus,
     WorkspacePolicy,
 };
 use orca_verify::{
     build_policy_lockfile, check_policy_drift, reconcile_policy_against_rust_facts,
 };
 
-use crate::cli::{DEFAULT_LEDGER_PATH, require_ledger, require_run_id};
+use crate::cli::{require_ledger, require_run_id};
 use crate::cli_ops::{
     CliTelemetry, barrier_create_cli, barrier_settle_cli, barrier_status_cli, calibrate_cli,
     emit_schema, init_policy_cli, record_event_cli, run_serve_mcp, schedule_feedback_cli,
@@ -81,14 +82,14 @@ pub enum ScheduleCommands {
     Status {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        #[arg(long, default_value = "llm-default")]
+        #[arg(long, default_value = DEFAULT_SCHEDULER_DOMAIN)]
         domain: String,
     },
     /// Feed measured execution signals (`clean|quota_429|congestion` + `--observed-ms`) into AIMD + RFC 6298.
     Feedback {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        #[arg(long, default_value = "llm-default")]
+        #[arg(long, default_value = DEFAULT_SCHEDULER_DOMAIN)]
         domain: String,
         /// Outcome signal: `clean`, `quota_429`, or `congestion`.
         #[arg(long)]
@@ -103,7 +104,7 @@ pub enum ScheduleCommands {
         repo: PathBuf,
         #[arg(long)]
         contract: PathBuf,
-        #[arg(long, default_value = "llm-default")]
+        #[arg(long, default_value = DEFAULT_SCHEDULER_DOMAIN)]
         domain: String,
         #[arg(long)]
         out: Option<PathBuf>,
@@ -123,7 +124,7 @@ pub enum BarrierCommands {
         /// Comma-separated or repeated task IDs belonging to this wave barrier.
         #[arg(long, required = true, value_delimiter = ',', num_args = 1..)]
         tasks: Vec<String>,
-        #[arg(long, default_value = "llm-default")]
+        #[arg(long, default_value = DEFAULT_SCHEDULER_DOMAIN)]
         domain: String,
         /// Barrier completion policy: `all_must_pass` (default) or `all_settled`.
         #[arg(long, default_value = "all_must_pass")]
@@ -153,7 +154,7 @@ pub enum BarrierCommands {
 pub enum SlotCommands {
     /// Provision (or cleanly reset) an isolated CoW slot (APFS `clonefile(2)` / Linux `FICLONE` / fallback).
     Provision {
-        #[arg(long, default_value = ".orca-nextgen-state")]
+        #[arg(long, default_value = DEFAULT_STATE_DIR)]
         state_dir: PathBuf,
         #[arg(long)]
         slot_id: String,
@@ -162,7 +163,7 @@ pub enum SlotCommands {
     },
     /// Execute a command inside a CoW slot confined by macOS Seatbelt / Linux `bwrap` / Transactional Airlock.
     Exec {
-        #[arg(long, default_value = ".orca-nextgen-state")]
+        #[arg(long, default_value = DEFAULT_STATE_DIR)]
         state_dir: PathBuf,
         #[arg(long)]
         slot_id: String,
@@ -181,7 +182,7 @@ pub enum SlotCommands {
     },
     /// Atomically commit one or more pairwise-disjoint CoW slots back to `--repo` (3-phase transactional wave commit).
     Commit {
-        #[arg(long, default_value = ".orca-nextgen-state")]
+        #[arg(long, default_value = DEFAULT_STATE_DIR)]
         state_dir: PathBuf,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -191,12 +192,12 @@ pub enum SlotCommands {
     },
     /// List active provisioned CoW slots in `--state-dir`.
     List {
-        #[arg(long, default_value = ".orca-nextgen-state")]
+        #[arg(long, default_value = DEFAULT_STATE_DIR)]
         state_dir: PathBuf,
     },
     /// Remove a CoW slot workspace (keeping warm `CARGO_TARGET_DIR` unless `--purge-target` is set).
     Cleanup {
-        #[arg(long, default_value = ".orca-nextgen-state")]
+        #[arg(long, default_value = DEFAULT_STATE_DIR)]
         state_dir: PathBuf,
         #[arg(long)]
         slot_id: String,
@@ -344,7 +345,7 @@ pub fn handle_slot(
             {
                 let (pol, _) = WorkspacePolicy::load_for_repo(&repo, explicit_policy)
                     .unwrap_or_else(|_| (WorkspacePolicy::neutral_default(), None));
-                let rid = run_id_opt.as_deref().unwrap_or("default-run");
+                let rid = run_id_opt.as_deref().unwrap_or(DEFAULT_RUN_ID);
                 let _ = engine.register_slot_lease(&slot_id, rid, 0, pol.gc.slot_lease_ttl_mins);
             }
             res
@@ -413,7 +414,7 @@ pub fn handle_schedule(
     explicit_policy: Option<&Path>,
 ) -> OrcaResult<()> {
     let ledger = ledger_opt.unwrap_or_else(|| PathBuf::from(DEFAULT_LEDGER_PATH));
-    let run_id = run_id_opt.unwrap_or_else(|| "default-run".to_string());
+    let run_id = run_id_opt.unwrap_or_else(|| DEFAULT_RUN_ID.to_string());
     let out = match action {
         ScheduleCommands::Status { repo, domain } => {
             let (pol, _) = WorkspacePolicy::load_for_repo(&repo, explicit_policy)?;
@@ -458,7 +459,7 @@ pub fn handle_barrier(
             domain,
             barrier_policy,
         } => {
-            let run_id = run_id_opt.unwrap_or_else(|| "default-run".to_string());
+            let run_id = run_id_opt.unwrap_or_else(|| DEFAULT_RUN_ID.to_string());
             let (pol, _) = WorkspacePolicy::load_for_repo(&repo, explicit_policy)?;
             barrier_create_cli(
                 &ledger,
@@ -560,6 +561,7 @@ pub fn handle_serve_mcp(
     denied_read: &[String],
     strict_kernel: bool,
     max_seconds: Option<u64>,
+    explicit_policy: Option<&Path>,
     telemetry: &CliTelemetry,
 ) -> OrcaResult<()> {
     run_serve_mcp(
@@ -572,6 +574,7 @@ pub fn handle_serve_mcp(
         denied_read,
         strict_kernel,
         max_seconds,
+        explicit_policy,
         telemetry,
     )
 }
@@ -585,7 +588,7 @@ pub fn handle_validate_packs(
         Some(p) => WorkspacePolicy::load_from_path(p)?,
         None => WorkspacePolicy::neutral_default(),
     };
-    let report = validate_bot_packs_with_policy(dir, live_cmds, &pol.pack_axioms)?;
+    let report = validate_bot_packs(dir, live_cmds, &pol.pack_axioms)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

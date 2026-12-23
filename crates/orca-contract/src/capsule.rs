@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
 
 use orca_intel::{StackedFactStore, compute_thin_slice};
 use orca_types::{
     BudgetPolicy, ContractIR, NodeClass, OrcaError, OrcaResult, PushCapsule, StageContract,
-    WorkspaceDagSnapshot, estimate_tokens, path_is_within,
+    WorkspaceDagSnapshot, collect_rs_files, estimate_tokens, path_is_within,
 };
 
 /// Atomic semantic block that is either included whole or folded cleanly into a 1-line `lens` Pull Handle.
@@ -14,37 +13,13 @@ struct SemanticUnit {
     pull_handle: String,
 }
 
-/// Two-Tier Push Capsule Projector (`PC-AGC` Plane 3) using default `BudgetPolicy` with an explicit line cap.
-pub fn project_push_capsule(
-    contract: &ContractIR,
-    stage_id: &str,
-    store: &StackedFactStore,
-    dag: Option<&WorkspaceDagSnapshot>,
-    target_symbols: &[String],
-    max_lines: usize,
-) -> OrcaResult<PushCapsule> {
-    let budgets = BudgetPolicy {
-        capsule_soft_lines: max_lines.max(60),
-        ..BudgetPolicy::default()
-    };
-    project_push_capsule_with_policy(
-        contract,
-        stage_id,
-        store,
-        dag,
-        target_symbols,
-        &budgets,
-        Some(max_lines.max(60)),
-    )
-}
-
-/// Semantic-Unit & Token-Budget Push Capsule Projector (`v0.5.0` — Axiom 5: Semantic Units over Syntactic Proxies).
+/// Semantic-Unit & Token-Budget Push Capsule Projector (Axiom 5: Semantic Units over Syntactic Proxies).
 ///
 /// Packages upstream `.mli` crate interfaces, target AST skeletons, and PLDI 2007 Thin Slices as atomic
 /// semantic units bounded by BOTH `budgets.capsule_token_budget()` (proportional to `model_context_tokens`)
 /// and `budgets.capsule_soft_lines`. Any unit that exceeds remaining token/line budget is folded cleanly
 /// into a 1-line `orca-kernel lens` Pull Handle rather than slicing mid-function or mid-invariant.
-pub fn project_push_capsule_with_policy(
+pub fn project_push_capsule(
     contract: &ContractIR,
     stage_id: &str,
     store: &StackedFactStore,
@@ -238,9 +213,10 @@ fn build_section_3_skeleton_and_thin_slice(
         if full.is_file() && wf.ends_with(".rs") {
             target_files.insert(wf.clone());
         } else if full.is_dir() {
-            collect_rs_under(source_root, &full, &mut target_files)?;
+            collect_rs_files(source_root, &full, &mut target_files)?;
         }
     }
+    target_files.retain(|p| !p.contains("/tests/") && !p.starts_with("tests/"));
 
     let avail_lines = max_lines.saturating_sub(out.len());
     let avail_tokens = max_tokens.saturating_sub(lines_tokens(&out));
@@ -390,34 +366,4 @@ fn pack_semantic_units(
 
 fn lines_tokens(lines: &[String]) -> usize {
     lines.iter().map(|l| estimate_tokens(l) + 1).sum()
-}
-
-fn collect_rs_under(root: &Path, dir: &Path, out: &mut BTreeSet<String>) -> OrcaResult<()> {
-    let mut entries: Vec<fs::DirEntry> = Vec::new();
-    for e in fs::read_dir(dir)? {
-        entries.push(e?);
-    }
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let ft = entry.file_type()?;
-        if ft.is_symlink() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        let p = entry.path();
-        if ft.is_dir() {
-            if matches!(name_str.as_ref(), "target" | ".git" | "tests") {
-                continue;
-            }
-            collect_rs_under(root, &p, out)?;
-        } else if ft.is_file() && name_str.ends_with(".rs") {
-            let rel = p
-                .strip_prefix(root)
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|_| p.to_string_lossy().into_owned());
-            out.insert(rel);
-        }
-    }
-    Ok(())
 }

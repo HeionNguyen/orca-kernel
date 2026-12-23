@@ -9,32 +9,8 @@ use orca_types::{
     WorkspacePolicy, estimate_tokens, glob_match, path_is_within,
 };
 
-/// Classifies `(tier_tag, owner_role)` using the neutral repo-agnostic default `TopologyPolicy`.
-pub fn classify_crate_tier_and_owner(crate_name: &str, rel_path: &str) -> (String, String) {
-    classify_crate_tier_and_owner_with_policy(crate_name, rel_path, &TopologyPolicy::default())
-}
-
-/// Classifies `(tier_tag, owner_role)` declaratively via `TopologyPolicy` (zero hardcoded suffixes!).
-pub fn classify_crate_tier_and_owner_with_policy(
-    crate_name: &str,
-    rel_path: &str,
-    topology: &TopologyPolicy,
-) -> (String, String) {
-    topology.classify(crate_name, rel_path)
-}
-
-/// Parses a real `git diff -U3 --no-color <base_ref>..<head_ref>` into per-file `-U3` hunks
-/// using the neutral default `TopologyPolicy`.
-pub fn parse_git_diff_u3(
-    repo_root: &Path,
-    base_ref: &str,
-    head_ref: &str,
-) -> OrcaResult<Vec<AuditFileDiff>> {
-    parse_git_diff_u3_with_policy(repo_root, base_ref, head_ref, &TopologyPolicy::default())
-}
-
 /// Parses a real `git diff -U3 --no-color <base_ref>..<head_ref>` classifying tiers via `TopologyPolicy`.
-pub fn parse_git_diff_u3_with_policy(
+pub fn parse_git_diff_u3(
     repo_root: &Path,
     base_ref: &str,
     head_ref: &str,
@@ -55,19 +31,11 @@ pub fn parse_git_diff_u3_with_policy(
     }
 
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(parse_unified_diff_text_with_policy(&text, topology))
-}
-
-/// Parses raw unified diff (`-U3`) text into structured `AuditFileDiff` entries using neutral defaults.
-pub fn parse_unified_diff_text(diff_text: &str) -> Vec<AuditFileDiff> {
-    parse_unified_diff_text_with_policy(diff_text, &TopologyPolicy::default())
+    Ok(parse_unified_diff_text(&text, topology))
 }
 
 /// Parses raw unified diff (`-U3`) text into structured `AuditFileDiff` entries classified by `TopologyPolicy`.
-pub fn parse_unified_diff_text_with_policy(
-    diff_text: &str,
-    topology: &TopologyPolicy,
-) -> Vec<AuditFileDiff> {
+pub fn parse_unified_diff_text(diff_text: &str, topology: &TopologyPolicy) -> Vec<AuditFileDiff> {
     let mut files = Vec::new();
     let mut current_path: Option<String> = None;
     let mut added = 0usize;
@@ -113,7 +81,6 @@ pub fn parse_unified_diff_text_with_policy(
                 &mut removed,
                 &mut hunks,
             );
-            // Extract `b/<rel_path>` from `diff --git a/... b/...`.
             let b_path = rest
                 .split(" b/")
                 .nth(1)
@@ -144,32 +111,7 @@ pub fn parse_unified_diff_text_with_policy(
     files
 }
 
-/// Directed Obligation Audit Sharder (`S-VAA` Block 5) using the neutral default policy.
-pub fn partition_directed_audit_shards(
-    files: &[AuditFileDiff],
-    contract: Option<&ContractIR>,
-    diff_sketch: Option<&SemanticDiffSketch>,
-    radar_findings: &[RadarFinding],
-    store: Option<&StackedFactStore>,
-    max_diff_lines: usize,
-) -> Vec<AuditShard> {
-    let mut policy = WorkspacePolicy::neutral_default();
-    if max_diff_lines > 0 {
-        policy.budgets.audit_shard_diff_lines = max_diff_lines;
-        policy.budgets.audit_shard_rendered_lines = max_diff_lines.saturating_add(180);
-    }
-    partition_directed_audit_shards_with_policy(
-        files,
-        contract,
-        diff_sketch,
-        radar_findings,
-        store,
-        &policy,
-        Some(max_diff_lines),
-    )
-}
-
-/// Computes deterministic Risk-Weighted Audit Score (`v0.5.0`) for a changed file:
+/// Computes deterministic Risk-Weighted Audit Score for a changed file:
 /// `RiskScore(f) = 35*I[unsafe/FFI] + 30*I[RT/concurrency] + 20*I[cross-tier seam] + min(15, 3*FanIn) + min(20, 5*DeltaAPI)`.
 pub fn compute_file_risk_profile(
     file: &AuditFileDiff,
@@ -207,7 +149,8 @@ pub fn compute_file_risk_profile(
                 || hunk.contains("RwLock")
                 || hunk.contains("Condvar")
                 || hunk.contains("tokio::spawn")
-                || hunk.contains("rtrb")
+                || hunk.contains("thread::spawn")
+                || hunk.contains("UnsafeCell")
                 || hunk.contains("Arc<"))
         {
             is_rt_or_concurrency = true;
@@ -287,7 +230,7 @@ fn classify_risk_tier(score: u32) -> RiskTier {
     }
 }
 
-/// Policy-driven Risk-Weighted Directed Obligation Audit Sharder (`S-VAA` Block 5 — `v0.5.0`).
+/// Policy-driven Risk-Weighted Directed Obligation Audit Sharder (`S-VAA` Block 5).
 ///
 /// - Classifies `(tier_tag, owner_role)` exclusively via `policy.topology`.
 /// - Scores and prioritizes files & shards by deterministic `RiskScore` (`unsafe`/FFI, RT/concurrency,
@@ -295,7 +238,7 @@ fn classify_risk_tier(score: u32) -> RiskTier {
 /// - Derives diff, rendered line, and proportional token budgets exclusively from `policy.budgets`.
 /// - Packs atomic `-U3` hunks without mid-hunk slicing: overflowing hunks fold into 1-line `lens --mode range` Pull Handles.
 #[allow(clippy::too_many_arguments)]
-pub fn partition_directed_audit_shards_with_policy(
+pub fn partition_directed_audit_shards(
     files: &[AuditFileDiff],
     contract: Option<&ContractIR>,
     diff_sketch: Option<&SemanticDiffSketch>,

@@ -174,9 +174,10 @@ impl StackedFactStore {
             } else {
                 self.repo_root.join(&crate_node.root_rel)
             };
-            let mut rs_files = Vec::new();
-            collect_rs_files(&crate_root_abs, &self.repo_root, &mut rs_files)?;
-            for (rel_path, abs_path) in rs_files {
+            let mut rs_rel_paths = BTreeSet::new();
+            orca_types::collect_rs_files(&self.repo_root, &crate_root_abs, &mut rs_rel_paths)?;
+            for rel_path in rs_rel_paths {
+                let abs_path = self.repo_root.join(&rel_path);
                 let source = fs::read_to_string(&abs_path)?;
                 parsed_files.push(parse_rust_file(&crate_node.name, &rel_path, &source));
             }
@@ -1105,43 +1106,6 @@ fn open_sqlite_db(path: &Path) -> OrcaResult<Connection> {
     .map_err(map_sql_err)?;
     conn.execute_batch(FACT_SCHEMA_SQL).map_err(map_sql_err)?;
     Ok(conn)
-}
-
-fn collect_rs_files(
-    dir: &Path,
-    repo_root: &Path,
-    out: &mut Vec<(String, PathBuf)>,
-) -> OrcaResult<()> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    let mut entries: Vec<fs::DirEntry> = Vec::new();
-    for e in fs::read_dir(dir)? {
-        entries.push(e?);
-    }
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let ft = entry.file_type()?;
-        if ft.is_symlink() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        let path = entry.path();
-        if ft.is_dir() {
-            if matches!(name_str.as_ref(), "target" | ".git" | "node_modules") {
-                continue;
-            }
-            collect_rs_files(&path, repo_root, out)?;
-        } else if ft.is_file() && name_str.ends_with(".rs") {
-            let rel = path
-                .strip_prefix(repo_root)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-            out.push((rel, path));
-        }
-    }
-    Ok(())
 }
 
 fn compute_crate_fingerprints(

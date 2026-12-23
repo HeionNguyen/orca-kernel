@@ -311,7 +311,7 @@ async fn spawn_confined_process(
 
     let mut cmd = match tier {
         ConfinementTier::MacOsSeatbelt => {
-            let profile = generate_macos_sbpl_profile_with_extras(policy, &extra_write_dirs)?;
+            let profile = generate_macos_sbpl_profile(policy, &extra_write_dirs)?;
             let profile_path = policy
                 .tmp_dir
                 .join(format!("seatbelt_{}_{}.sb", orca_types::now_epoch_ms(), seq));

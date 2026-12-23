@@ -4,29 +4,20 @@ use std::path::Path;
 
 use orca_types::{
     FindingSeverity, OrcaResult, RadarClass, RadarFinding, RadarPolicy, WorkspaceDagSnapshot,
-    WorkspacePolicy, glob_match,
+    WorkspacePolicy, detect_secret_marker, glob_match,
 };
 use ra_ap_syntax::ast::{self, HasAttrs};
 use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxNode, WalkEvent};
 
-/// Scans a single Rust source file with the 0-Token Static Radar using the repo-agnostic neutral policy.
-pub fn scan_source_for_radar(rel_path: &str, source: &str) -> Vec<RadarFinding> {
-    scan_source_with_policy(rel_path, source, &RadarPolicy::default())
-}
-
-/// Scans a single Rust source file with the Compiler-Grade `ra_ap_syntax` CST Radar (`v0.7.0`).
+/// Scans a single Rust source file with the Compiler-Grade `ra_ap_syntax` CST Radar.
 ///
 /// Separation of Mechanism from Policy (Lampson 1974) + Syntactic Soundness:
 /// - Parses `.rs` source into a lossless Rust 2024 CST via `ra_ap_syntax::SourceFile::parse`.
-/// - Prunes `#[cfg(test)]` / `#[test]` AST subtrees cleanly (zero fragile brace counting).
+/// - Prunes `#[cfg(test)]` / `#[test]` / `#[*::test]` AST subtrees cleanly (zero fragile brace counting).
 /// - Evaluates panics, unsafe zeroing/aliasing, RT blocking/alloc, wildcard match arms, and
 ///   multi-line/grouped `use` trees strictly over real AST nodes (zero string-literal or comment false positives).
 /// - Secret leak scanning intentionally inspects all text (including string literals and tests).
-pub fn scan_source_with_policy(
-    rel_path: &str,
-    source: &str,
-    policy: &RadarPolicy,
-) -> Vec<RadarFinding> {
+pub fn scan_source(rel_path: &str, source: &str, policy: &RadarPolicy) -> Vec<RadarFinding> {
     let mut findings = Vec::new();
     let is_test_file = rel_path.contains("/tests/")
         || rel_path.starts_with("tests/")
@@ -382,7 +373,7 @@ pub fn scan_source_with_policy(
     findings
 }
 
-/// Compiler-Grade Cargo DAG Boundary Verifier (`v0.7.0`, $O(|E|)$ over `Cargo.toml` metadata).
+/// Compiler-Grade Cargo DAG Boundary Verifier ($O(|E|)$ over `Cargo.toml` metadata).
 ///
 /// Enforces `policy.radar.cargo_boundaries` (`forbidden_crates` and `forbidden_tiers`) directly
 /// against `WorkspaceDagSnapshot` (`internal_deps` + `external_deps`) — immune to `use` aliases,
@@ -477,16 +468,8 @@ pub fn scan_cargo_dag_boundaries(
     findings
 }
 
-/// Scans a list of workspace-relative `.rs` files under `repo_root` using the neutral default policy.
-pub fn scan_workspace_paths_for_radar(
-    repo_root: &Path,
-    rel_paths: &[String],
-) -> OrcaResult<Vec<RadarFinding>> {
-    scan_workspace_paths_with_policy(repo_root, rel_paths, &RadarPolicy::default())
-}
-
 /// Scans a list of workspace-relative `.rs` files under `repo_root` with a declarative `RadarPolicy`.
-pub fn scan_workspace_paths_with_policy(
+pub fn scan_workspace_paths(
     repo_root: &Path,
     rel_paths: &[String],
     policy: &RadarPolicy,
@@ -501,7 +484,7 @@ pub fn scan_workspace_paths_with_policy(
             continue;
         }
         let src = fs::read_to_string(&abs)?;
-        all.extend(scan_source_with_policy(rel, &src, policy));
+        all.extend(scan_source(rel, &src, policy));
     }
     Ok(all)
 }
@@ -537,6 +520,8 @@ fn line_snippet(lines: &[&str], line_1_based: u32) -> String {
         .unwrap_or_default()
 }
 
+/// Framework-agnostic CST test attribute check: matches `#[test]`, any `#[<path>::test]` or
+/// `#[<path>::test(...)]` proc-macro test attribute, and `#[cfg(test)]` / `cfg(all|any(test, ...))`.
 fn is_test_only_syntax_node(node: &SyntaxNode) -> bool {
     let Some(has_attrs) = ast::AnyHasAttrs::cast(node.clone()) else {
         return false;
@@ -549,12 +534,18 @@ fn is_test_only_syntax_node(node: &SyntaxNode) -> bool {
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        compact.starts_with("#[test]")
-            || compact.starts_with("#[tokio::test")
-            || compact.starts_with("#[gpui::test")
-            || compact.contains("cfg(test)")
+        if compact.contains("cfg(test)")
             || compact.contains("cfg(all(test,")
             || compact.contains("cfg(any(test,")
+        {
+            return true;
+        }
+        let inner = compact
+            .strip_prefix("#[")
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or("");
+        let attr_path = inner.split('(').next().unwrap_or(inner);
+        attr_path == "test" || attr_path.ends_with("::test")
     })
 }
 
@@ -602,40 +593,4 @@ fn expand_use_tree(tree: &ast::UseTree, prefix: &str, out: &mut Vec<String>) {
     } else if !current.is_empty() {
         out.push(current);
     }
-}
-
-fn detect_secret_marker(text: &str) -> Option<&'static str> {
-    for pat in [
-        "-----BEGIN PRIVATE KEY-----",
-        "-----BEGIN RSA PRIVATE KEY-----",
-        "-----BEGIN OPENSSH PRIVATE KEY-----",
-    ] {
-        if text.contains(pat) {
-            return Some(pat);
-        }
-    }
-    for (idx, _) in text.match_indices("AKIA") {
-        let tail = &text[idx + 4..];
-        let count = tail
-            .chars()
-            .take(16)
-            .filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-            .count();
-        if count == 16 {
-            return Some("AKIA...");
-        }
-    }
-    for pat in ["ghp_", "gho_", "sk-live-", "sk-ant-"] {
-        for (idx, _) in text.match_indices(pat) {
-            let tail = &text[idx + pat.len()..];
-            let len = tail
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                .count();
-            if len >= 12 {
-                return Some(pat);
-            }
-        }
-    }
-    None
 }

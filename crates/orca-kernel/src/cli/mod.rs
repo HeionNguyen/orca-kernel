@@ -9,16 +9,17 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use orca_types::{OrcaError, OrcaResult, now_epoch_ms};
+use orca_types::{
+    DEFAULT_FACTS_DB_PATH, DEFAULT_SCHEDULER_DOMAIN, DEFAULT_STATE_DIR, OrcaError, OrcaResult,
+    now_epoch_ms,
+};
 
 use crate::cli_ops::CliTelemetry;
 
 pub use autonomy::{DeliverCommands, GoalCommands, RunCommands};
 pub use runtime::{BarrierCommands, PolicyCommands, ScheduleCommands, SlotCommands};
 
-pub const DEFAULT_LEDGER_PATH: &str = ".orca-nextgen-state/kernel.sqlite";
-
-/// Orca NextGen (`orca-kernel`): Single static durable orchestration, S-Glean, PC-AGC, S-VAA & OCap-ACI binary.
+/// `orca-kernel`: Single static durable orchestration, S-Glean, PC-AGC, S-VAA & OCap-ACI binary.
 #[derive(Debug, Parser)]
 #[command(name = "orca-kernel", version, about)]
 pub struct Cli {
@@ -33,7 +34,7 @@ pub struct Cli {
     /// structured tool/capsule/tier-c spans automatically for `scorecard`.
     #[arg(long, global = true, env = "ORCA_KERNEL_TRACE")]
     pub trace: Option<PathBuf>,
-    /// Declarative Policy-as-Data manifest (`.orca/policy.toml` or `.json`). When omitted,
+    /// Declarative Policy-as-Data TOML manifest (`.orca/policy.toml`). When omitted,
     /// repo-scoped commands auto-discover `<repo>/.orca/policy.toml` or fall back to neutral defaults.
     #[arg(long, global = true, env = "ORCA_KERNEL_POLICY")]
     pub policy: Option<PathBuf>,
@@ -64,7 +65,7 @@ pub enum Commands {
     Gc {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        #[arg(long, default_value = ".orca-nextgen-state")]
+        #[arg(long, default_value = DEFAULT_STATE_DIR)]
         state_dir: PathBuf,
         /// GC tier: `safe` (default), `retention`, or `destructive` (requires approved Human Gate).
         #[arg(long, default_value = "safe")]
@@ -78,19 +79,6 @@ pub enum Commands {
         #[command(subcommand)]
         action: PolicyCommands,
     },
-    /// Generate a starter Policy-as-Data manifest (`.orca/policy.toml`) for a repository (alias of `policy init`).
-    InitPolicy {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        /// Starter template: `neutral` (repo-agnostic default) or `rust-multi-tier`.
-        #[arg(long, default_value = "neutral")]
-        preset: String,
-        #[arg(long)]
-        project_name: Option<String>,
-        /// Optional output path (defaults to `<repo>/.orca/policy.toml`).
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
     /// Inspect a Cargo workspace dependency DAG and topological parallel waves.
     Dag {
         #[arg(long, default_value = ".")]
@@ -100,14 +88,14 @@ pub enum Commands {
     Index {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        #[arg(long, default_value = ".orca-nextgen-state/base.facts.db")]
+        #[arg(long, default_value = DEFAULT_FACTS_DB_PATH)]
         db: PathBuf,
     },
     /// Run a sub-ms Pull Lens query (`symbol`, `callers`, `skeleton`, `thin_slice`, `body`, `range`).
     Lens {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        #[arg(long, default_value = ".orca-nextgen-state/base.facts.db")]
+        #[arg(long, default_value = DEFAULT_FACTS_DB_PATH)]
         db: PathBuf,
         #[arg(long, default_value = "symbol")]
         mode: String,
@@ -137,7 +125,7 @@ pub enum Commands {
     },
     /// Print Draft 2020-12 JSON Schema (and optional example) for canonical `orca-kernel` DTOs.
     Schema {
-        /// DTO schema kind: `contract`, `verdicts`, `findings`, `receipts`, `assurance-receipt`, `role`, or `policy`.
+        /// DTO schema kind: `contract`, `verdicts`, `findings`, `receipts`, `assurance-receipt`, `role`, `policy`, `delivery-evidence`, `facts`, `reconcile`, or `goal`.
         kind: String,
         /// Include a copy-ready minimal JSON example alongside the schema.
         #[arg(long, default_value_t = false)]
@@ -154,7 +142,7 @@ pub enum Commands {
     ProjectCapsule {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        #[arg(long, default_value = ".orca-nextgen-state/base.facts.db")]
+        #[arg(long, default_value = DEFAULT_FACTS_DB_PATH)]
         db: PathBuf,
         #[arg(long)]
         contract: PathBuf,
@@ -221,6 +209,8 @@ pub enum Commands {
     },
     /// Deterministically reduce ShardVerdicts + optional in-toto chain into a Gate Ship verdict (`review-rN`).
     AuditReduce {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
         #[arg(long, default_value_t = 1)]
         round: u32,
         #[arg(long)]
@@ -340,7 +330,7 @@ pub enum Commands {
     DispatchSpec {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        #[arg(long, default_value = ".orca-nextgen-state/base.facts.db")]
+        #[arg(long, default_value = DEFAULT_FACTS_DB_PATH)]
         db: PathBuf,
         #[arg(long)]
         contract: PathBuf,
@@ -350,7 +340,7 @@ pub enum Commands {
         /// Compile an entire topological wave's Plane-3 pod dispatch bundle.
         #[arg(long)]
         wave: Option<u32>,
-        #[arg(long, default_value = "llm-default")]
+        #[arg(long, default_value = DEFAULT_SCHEDULER_DOMAIN)]
         domain: String,
         /// Optional output directory writing `<stage>.dispatch.md`, `<stage>.dispatch.json`, and wave bundle.
         #[arg(long)]
@@ -370,7 +360,7 @@ pub enum Commands {
         base: Option<String>,
         #[arg(long, default_value = "HEAD")]
         head: String,
-        #[arg(long, default_value = "llm-default")]
+        #[arg(long, default_value = DEFAULT_SCHEDULER_DOMAIN)]
         domain: String,
         /// Optional output directory writing shards + `audit-plan.json` (or `rfc-seam-report.{json,md}`).
         #[arg(long)]
@@ -380,7 +370,7 @@ pub enum Commands {
     Calibrate {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        #[arg(long, default_value = "llm-default")]
+        #[arg(long, default_value = DEFAULT_SCHEDULER_DOMAIN)]
         domain: String,
         /// Persist recommended AIMD + RFC 6298 feedback directly into `kernel.sqlite`.
         #[arg(long, default_value_t = false)]
@@ -438,7 +428,6 @@ fn command_tag(cmd: &Commands) -> &'static str {
         Commands::Deliver { .. } => "deliver",
         Commands::Gc { .. } => "gc",
         Commands::Policy { .. } => "policy",
-        Commands::InitPolicy { .. } => "init-policy",
         Commands::Dag { .. } => "dag",
         Commands::Index { .. } => "index",
         Commands::Lens { .. } => "lens",
@@ -515,12 +504,6 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             cli.policy.as_deref(),
         ),
         Commands::Policy { action } => runtime::handle_policy(action, cli.policy.as_deref()),
-        Commands::InitPolicy {
-            repo,
-            preset,
-            project_name,
-            out,
-        } => runtime::handle_init_policy(&repo, &preset, project_name.as_deref(), out.as_deref()),
         Commands::Dag { repo } => intel::handle_dag(&repo),
         Commands::Index { repo, db } => intel::handle_index(&repo, &db),
         Commands::Lens {
@@ -593,6 +576,7 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             &tool,
             harness,
             p0_kernel,
+            cli.policy.as_deref(),
             telemetry,
         ),
         Commands::AuditShard {
@@ -610,6 +594,7 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             cli.policy.as_deref(),
         ),
         Commands::AuditReduce {
+            repo,
             round,
             verdicts,
             receipts,
@@ -618,6 +603,8 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             out,
             findings_out,
         } => verify::handle_audit_reduce(
+            &repo,
+            cli.policy.as_deref(),
             cli.run_id,
             round,
             &verdicts,
@@ -705,6 +692,7 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             &denied_read,
             strict_kernel,
             max_seconds,
+            cli.policy.as_deref(),
             telemetry,
         ),
         Commands::Schedule { action } => {

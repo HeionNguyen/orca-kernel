@@ -17,15 +17,15 @@ use orca_substrate::{
     SandboxMode, SlotManager, TreeSnapshot, commit_wave_transactional, extract_scoped_patch,
 };
 use orca_types::{
-    AuditFileDiff, BarrierPolicy, CapToken, DEFAULT_HELD_OUT_PREFIX, FaultClass,
+    AuditFileDiff, BarrierPolicy, BudgetPolicy, CapToken, DEFAULT_HELD_OUT_PREFIX, FaultClass,
     MAX_AUDIT_SHARD_DIFF_LINES, MAX_AUDIT_SHARD_RENDERED_LINES, MAX_PUSH_CAPSULE_LINES,
-    OracleEvidence, OrcaError, OrcaResult, RoleKind, ShardVerdict, ShipVerdict, ToolName,
-    now_epoch_ms, sha256_str,
+    OracleEvidence, OrcaError, OrcaResult, PackAxiomPolicy, RadarPolicy, RoleKind, ShardVerdict,
+    ShipVerdict, ToolName, TopologyPolicy, WorkspacePolicy, now_epoch_ms, sha256_str,
 };
 use orca_verify::{
     FormalTargetSpec, FormalToolKind, FormalVerificationStatus, generate_kani_harness_template,
     mint_in_toto_link, partition_directed_audit_shards, reduce_audit_verdicts,
-    run_selective_tier_c, scan_workspace_paths_for_radar, verify_in_toto_chain,
+    run_selective_tier_c, scan_workspace_paths, verify_in_toto_chain,
 };
 use rmcp::model::CallToolRequestParams;
 use tempfile::TempDir;
@@ -153,6 +153,7 @@ async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()
     engine.ensure_capacity_domain("studio-pool", 4)?;
 
     // Project Push Capsules for ALL 5 stages -> assert <= 400L & record OTel spans.
+    let budgets = BudgetPolicy::default();
     for stage in &contract.stages {
         let cap = project_push_capsule(
             &contract,
@@ -160,11 +161,21 @@ async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()
             &base_store,
             Some(&dag),
             &[],
-            MAX_PUSH_CAPSULE_LINES,
+            &budgets,
+            Some(MAX_PUSH_CAPSULE_LINES),
         )?;
         assert!(cap.total_lines <= MAX_PUSH_CAPSULE_LINES);
         let est_tokens = (cap.markdown.len() as u64) / 4;
-        otel.record_capsule_span(run_id, &stage.stage_id, &stage.stage_id, cap.total_lines, est_tokens)?;
+        otel.record_capsule_span(
+            run_id,
+            &stage.stage_id,
+            &stage.stage_id,
+            cap.total_lines,
+            cap.max_lines_budget,
+            est_tokens,
+            cap.token_budget,
+            cap.elided_semantic_units,
+        )?;
     }
 
     // Target edits per crate across Waves 0, 1, 2 (each strictly inside W_i, zero panics!).
@@ -419,6 +430,7 @@ async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()
     );
 
     // 3. Selective Tier C formal verification: P0 `s11-engine` vs non-P0 `s11-mixer-ui`.
+    let default_radar = RadarPolicy::default();
     let eval_slot = slot_mgr.provision_slot("s11-tier-c", &repo)?;
     let p0_report = run_selective_tier_c(
         &eval_slot,
@@ -432,6 +444,7 @@ async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()
         },
         SandboxMode::TransactionalAirlock,
         true,
+        &default_radar,
     )
     .await?;
     assert!(p0_report.p0_static_invariants_clean);
@@ -462,6 +475,7 @@ async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()
         },
         SandboxMode::TransactionalAirlock,
         true,
+        &default_radar,
     )
     .await?;
     assert_eq!(ui_report.status, FormalVerificationStatus::SkippedNonP0);
@@ -471,15 +485,17 @@ async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()
     verify_in_toto_chain(&in_toto_chain, &base_tree_sha, &prev_wave_tree_sha)?;
     assert!(t_chain.elapsed().as_millis() < 50);
 
+    let default_policy = WorkspacePolicy::neutral_default();
     let touched_paths: Vec<String> = all_audit_diffs.iter().map(|d| d.rel_path.clone()).collect();
-    let radar_hits = scan_workspace_paths_for_radar(&repo, &touched_paths)?;
+    let radar_hits = scan_workspace_paths(&repo, &touched_paths, &default_policy.radar)?;
     let shards = partition_directed_audit_shards(
         &all_audit_diffs,
         Some(&contract),
         None,
         &radar_hits,
         None,
-        MAX_AUDIT_SHARD_DIFF_LINES,
+        &default_policy,
+        Some(MAX_AUDIT_SHARD_DIFF_LINES),
     );
     assert!(shards.iter().all(|s| s.total_lines <= MAX_AUDIT_SHARD_RENDERED_LINES));
 
@@ -495,6 +511,7 @@ async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()
         &in_toto_chain,
         Some(&base_tree_sha),
         Some(&prev_wave_tree_sha),
+        &TopologyPolicy::default(),
     );
     assert_eq!(audit_report.verdict, ShipVerdict::Approved);
     assert!(audit_report.in_toto_chain_valid);
@@ -589,7 +606,6 @@ fn m3_gate_2_exhaustive_six_bot_packs_and_cli_surface_validation() -> OrcaResult
         "deliver",
         "gc",
         "policy",
-        "init-policy",
         "dag",
         "index",
         "lens",
@@ -621,9 +637,10 @@ fn m3_gate_2_exhaustive_six_bot_packs_and_cli_surface_validation() -> OrcaResult
     .into_iter()
     .map(str::to_string)
     .collect();
+    let default_axioms = PackAxiomPolicy::default();
 
     // Baseline copy passes cleanly.
-    assert!(validate_bot_packs(tmp.path(), &known_cmds).is_ok());
+    assert!(validate_bot_packs(tmp.path(), &known_cmds, &default_axioms).is_ok());
 
     // Tamper A: ghost CLI command in role.json rejected.
     let audit_role_path = tmp.path().join("audit/role.json");
@@ -632,12 +649,12 @@ fn m3_gate_2_exhaustive_six_bot_packs_and_cli_surface_validation() -> OrcaResult
         &audit_role_path,
         orig_audit_role.replace("\"audit-shard\"", "\"nonexistent-ghost-command\""),
     )?;
-    assert!(validate_bot_packs(tmp.path(), &known_cmds).is_err());
+    assert!(validate_bot_packs(tmp.path(), &known_cmds, &default_axioms).is_err());
     fs::write(&audit_role_path, orig_audit_role)?;
 
     // Tamper B: missing SOUL.md rejected.
     fs::remove_file(tmp.path().join("ops/SOUL.md"))?;
-    assert!(validate_bot_packs(tmp.path(), &known_cmds).is_err());
+    assert!(validate_bot_packs(tmp.path(), &known_cmds, &default_axioms).is_err());
     Ok(())
 }
 
@@ -669,6 +686,7 @@ async fn m3_gate_3_selective_tier_c_and_instant_edit_in_frame_aci_feedback() -> 
         },
         SandboxMode::TransactionalAirlock,
         true,
+        &RadarPolicy::default(),
     )
     .await?;
     assert_eq!(bad_p0.status, FormalVerificationStatus::Failed);

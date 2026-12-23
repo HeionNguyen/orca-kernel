@@ -4,7 +4,7 @@ pub mod dispatch;
 pub mod quotient;
 pub mod validator;
 
-pub use capsule::{project_push_capsule, project_push_capsule_with_policy};
+pub use capsule::project_push_capsule;
 pub use compiler::compile_contract_from_dag;
 pub use dispatch::{compile_pod_dispatch_spec, compile_wave_dispatch_bundle};
 pub use quotient::compile_quotient_fix_contract;

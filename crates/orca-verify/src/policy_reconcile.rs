@@ -6,10 +6,11 @@ use orca_intel::{WorkspaceDag, compute_workspace_members_sha256};
 use orca_types::{
     OrcaError, OrcaResult, PolicyDriftFinding, PolicyDriftReport, PolicyLockSummary,
     PolicyLockfile, PolicyReconcileReport, RadarClass, RadarPolicy, ReconcileItem,
-    ReconcileQuadrant, RustWorkspaceFacts, WorkspacePolicy, glob_match, now_epoch_ms, sha256_str,
+    ReconcileQuadrant, RustWorkspaceFacts, WorkspacePolicy, collect_rs_files, glob_match,
+    now_epoch_ms, sha256_str,
 };
 
-use crate::radar::{scan_cargo_dag_boundaries, scan_workspace_paths_with_policy};
+use crate::radar::{scan_cargo_dag_boundaries, scan_workspace_paths};
 
 /// Trusted Computing Base (TCB) 4-Quadrant Epistemic Policy Proof-Checker ($\mathcal{R} \bowtie \mathcal{S}$).
 ///
@@ -279,7 +280,7 @@ pub fn reconcile_policy_against_rust_facts(
         check_wildcard_arms: false,
         ..policy.radar.clone()
     };
-    let cst_hits = scan_workspace_paths_with_policy(repo, &prod_rs_paths, &cst_policy)?;
+    let cst_hits = scan_workspace_paths(repo, &prod_rs_paths, &cst_policy)?;
     let mut cst_boundary_conflicts = 0usize;
     let mut cst_legacy_debt = 0usize;
     for hit in cst_hits {
@@ -651,28 +652,8 @@ fn collect_workspace_src_rs_files(
             repo.join(&node.root_rel).join("src")
         };
         if src_dir.is_dir() {
-            walk_rs_dir(repo, &src_dir, &mut out)?;
+            collect_rs_files(repo, &src_dir, &mut out)?;
         }
     }
     Ok(out.into_iter().collect())
-}
-
-fn walk_rs_dir(repo: &Path, dir: &Path, out: &mut BTreeSet<String>) -> OrcaResult<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            let name = entry.file_name();
-            let s = name.to_string_lossy();
-            if s == "target" || s == ".git" || s == ".orca-nextgen-state" {
-                continue;
-            }
-            walk_rs_dir(repo, &path, out)?;
-        } else if path.extension().is_some_and(|e| e == "rs")
-            && let Ok(rel) = path.strip_prefix(repo)
-        {
-            out.insert(rel.to_string_lossy().replace('\\', "/"));
-        }
-    }
-    Ok(())
 }

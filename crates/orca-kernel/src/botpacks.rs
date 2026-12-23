@@ -23,9 +23,8 @@ const PROSE_DENY_LIST_MARKERS: &[&str] = &["MUST NEVER", "DO NOT EVER", "FORBIDD
 pub struct BotPackManifest {
     pub id: String,
     pub display_name: String,
-    /// Abstract Capability Archetype (Mechanism). When omitted in legacy manifests, inferred from `role_kind`.
-    #[serde(default)]
-    pub archetype: Option<CapabilityArchetype>,
+    /// Abstract Capability Archetype (Mechanism).
+    pub archetype: CapabilityArchetype,
     pub role_kind: RoleKind,
     /// Native Orca Agent skill directory slug (`skills/<skill_slug>/SKILL.md` + frontmatter `name:`).
     pub skill_slug: String,
@@ -37,21 +36,6 @@ pub struct BotPackManifest {
     pub irreversible_effects: Vec<String>,
     pub allowed_mcp_tools: BTreeSet<ToolName>,
     pub cli_subcommands: Vec<String>,
-    /// Optional per-role Push Capsule override; when omitted (`None`), inherits dynamically from `.orca/policy.toml`.
-    #[serde(default)]
-    pub max_push_capsule_lines: Option<usize>,
-}
-
-impl BotPackManifest {
-    /// Resolves the effective `CapabilityArchetype`, inferring cleanly from `role_kind` for legacy manifests.
-    pub fn effective_archetype(&self) -> CapabilityArchetype {
-        self.archetype.unwrap_or(match self.role_kind {
-            RoleKind::Coordinator => CapabilityArchetype::Controller,
-            RoleKind::Planner => CapabilityArchetype::ReliabilitySteward,
-            RoleKind::Worker => CapabilityArchetype::DomainExecutor,
-            RoleKind::Verifier | RoleKind::Auditor => CapabilityArchetype::AdversarialVerifier,
-        })
-    }
 }
 
 /// Machine-readable verification status for all 5 formal Computer Science & OCap axioms.
@@ -69,7 +53,7 @@ pub struct AxiomVerificationSummary {
     pub surface_completeness: bool,
 }
 
-/// Summary report emitted by `validate_bot_packs` / `validate_bot_packs_with_policy`.
+/// Summary report emitted by `validate_bot_packs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BotPackValidationReport {
     pub packs_dir: String,
@@ -97,15 +81,6 @@ pub struct BotPackSummary {
     pub irreversible_effect_count: usize,
 }
 
-/// Validates all dynamically discovered native Orca Agent bot packs in `packs_dir` using
-/// the neutral repo-agnostic `PackAxiomPolicy::default()` (ZERO hardcoded bot names!).
-pub fn validate_bot_packs(
-    packs_dir: &Path,
-    live_cli_subcommands: &BTreeSet<String>,
-) -> OrcaResult<BotPackValidationReport> {
-    validate_bot_packs_with_policy(packs_dir, live_cli_subcommands, &PackAxiomPolicy::default())
-}
-
 /// Exhaustively validates all discovered native Orca Agent bot packs (`SOUL.md` + `role.json` +
 /// `skills/<skill_slug>/SKILL.md` + `references/*.md`) against **5 Formal CS & OCap Axioms**:
 /// 1. **Clark-Wilson Separation of Duties:** `Roles(EditInFrame) ∩ Roles(Admit) = ∅` and non-mutating
@@ -115,7 +90,7 @@ pub fn validate_bot_packs(
 /// 4. **Separation Logic Domain Tier Disjointness:** Peer `DomainExecutor` packs MUST claim pairwise-disjoint `tier_tags`.
 /// 5. **Surface & Progressive Disclosure Completeness:** 100% of declared `cli_subcommands` exist on live CLI and
 ///    all `references/*.md` Markdown links in `SKILL.md` resolve cleanly to non-empty files.
-pub fn validate_bot_packs_with_policy(
+pub fn validate_bot_packs(
     packs_dir: &Path,
     live_cli_subcommands: &BTreeSet<String>,
     axioms: &PackAxiomPolicy,
@@ -213,7 +188,7 @@ pub fn validate_bot_packs_with_policy(
             )));
         }
 
-        let archetype = manifest.effective_archetype();
+        let archetype = manifest.archetype;
         let has_edit = manifest.allowed_mcp_tools.contains(&ToolName::EditInFrame);
         let has_admit = manifest.allowed_mcp_tools.contains(&ToolName::Admit);
 
@@ -284,14 +259,6 @@ pub fn validate_bot_packs_with_policy(
                     )));
                 }
             }
-        }
-
-        if let Some(cap_lines) = manifest.max_push_capsule_lines
-            && cap_lines == 0
-        {
-            return Err(OrcaError::Validation(format!(
-                "bot pack '{pack_id}' max_push_capsule_lines override must be > 0"
-            )));
         }
 
         // Axiom 5A (Live CLI Surface Completeness): 0 dead/ghost subcommands allowed!

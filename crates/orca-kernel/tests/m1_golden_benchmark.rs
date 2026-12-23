@@ -273,6 +273,7 @@ fn m1_gate_4_push_capsule_400l_budget_and_quotient_fix_on_isor_studio() -> OrcaR
         "Verify Slice 10 contract projection",
     )?;
 
+    let budgets = orca_types::BudgetPolicy::default();
     for stage in &contract.stages {
         let capsule = project_push_capsule(
             &contract,
@@ -280,7 +281,8 @@ fn m1_gate_4_push_capsule_400l_budget_and_quotient_fix_on_isor_studio() -> OrcaR
             &store,
             Some(&dag),
             &[],
-            MAX_PUSH_CAPSULE_LINES,
+            &budgets,
+            Some(MAX_PUSH_CAPSULE_LINES),
         )?;
         assert!(
             capsule.total_lines <= MAX_PUSH_CAPSULE_LINES,
@@ -332,7 +334,8 @@ fn m1_gate_4_push_capsule_400l_budget_and_quotient_fix_on_isor_studio() -> OrcaR
         &store,
         Some(&dag),
         &[],
-        260,
+        &budgets,
+        Some(260),
     )?;
     assert!(fix_capsule.total_lines <= 260);
     Ok(())

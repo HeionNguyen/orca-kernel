@@ -8,12 +8,13 @@ use orca_types::{
     AdmissionVerdict, AssumeGuarantee, AssuranceTier, AuditFileDiff, AuditFinding, AuditShardKind,
     ContractIR, DEFAULT_HELD_OUT_PREFIX, FindingSeverity, FrameSpec, MAX_AUDIT_SHARD_DIFF_LINES,
     MAX_AUDIT_SHARD_RENDERED_LINES, ObligationIR, OracleEvidence, OracleSpec, OrcaResult,
-    RadarClass, ShardVerdict, ShipVerdict, StageContract, WorkspacePolicy, sha256_str,
+    RadarClass, ShardVerdict, ShipVerdict, StageContract, TopologyPolicy, WorkspacePolicy,
+    sha256_str,
 };
 use orca_verify::{
-    mint_in_toto_link, parse_git_diff_u3_with_policy, partition_directed_audit_shards_with_policy,
-    probe_advanced_oracle_tools, reduce_audit_verdicts, run_diff_scoped_mutation_test,
-    scan_source_with_policy, scan_workspace_paths_with_policy, verify_in_toto_chain,
+    mint_in_toto_link, parse_git_diff_u3, partition_directed_audit_shards,
+    probe_advanced_oracle_tools, reduce_audit_verdicts, run_diff_scoped_mutation_test, scan_source,
+    scan_workspace_paths, verify_in_toto_chain,
 };
 use tempfile::TempDir;
 
@@ -71,7 +72,7 @@ fn m2_gate_1_slice10_audit_sharder_reduces_28258l_peak_below_2000l() -> OrcaResu
         synthetic_file_diff("crates/isor-app/tests/clap_sandbox_e2e.rs", "isor-app", "glue", 1146),
     ];
 
-    let shards = partition_directed_audit_shards_with_policy(
+    let shards = partition_directed_audit_shards(
         &slice10_diffs,
         None,
         None,
@@ -140,12 +141,11 @@ fn m2_gate_1_slice10_audit_sharder_reduces_28258l_peak_below_2000l() -> OrcaResu
     // Part B: Also run directly on a real multi-slice git diff inside `isor-studio`!
     let isor_root = Path::new(ISOR_STUDIO_PATH);
     if isor_root.join(".git").exists() {
-        let real_diffs =
-            parse_git_diff_u3_with_policy(isor_root, "b0db3bf", "3726304", &isor_policy.topology)?;
+        let real_diffs = parse_git_diff_u3(isor_root, "b0db3bf", "3726304", &isor_policy.topology)?;
         assert!(!real_diffs.is_empty());
         let rels: Vec<String> = real_diffs.iter().map(|d| d.rel_path.clone()).collect();
-        let radar = scan_workspace_paths_with_policy(isor_root, &rels, &isor_policy.radar)?;
-        let real_shards = partition_directed_audit_shards_with_policy(
+        let radar = scan_workspace_paths(isor_root, &rels, &isor_policy.radar)?;
+        let real_shards = partition_directed_audit_shards(
             &real_diffs,
             None,
             None,
@@ -183,7 +183,7 @@ pub fn process_block(&self) {
     let _ = (prev, shm);
 }
 "#;
-    let r1 = scan_source_with_policy(
+    let r1 = scan_source(
         "crates/isor-plugin-host/src/rt/slot.rs",
         p0_1_src,
         &isor_policy.radar,
@@ -196,7 +196,7 @@ pub fn detach_worker_reference_locked(&mut self) {
     unsafe { std::ptr::write_bytes(self.shm_header, 0, 1); }
 }
 "#;
-    let r2 = scan_source_with_policy(
+    let r2 = scan_source(
         "crates/isor-plugin-host/src/host.rs",
         p0_2_src,
         &isor_policy.radar,
@@ -207,7 +207,7 @@ pub fn detach_worker_reference_locked(&mut self) {
     for i in 0..170 {
         bloated_main.push_str(&format!("// line {i}\n"));
     }
-    let r_main = scan_source_with_policy(
+    let r_main = scan_source(
         "crates/isor-app/src/main.rs",
         &bloated_main,
         &isor_policy.radar,
@@ -215,7 +215,7 @@ pub fn detach_worker_reference_locked(&mut self) {
     assert!(r_main.iter().any(|h| h.rule_id == "RADAR-ENTRYPOINT-BLOAT"));
 
     let bad_ui = "use isor_engine::AudioEngine;\npub fn leaked() {}\n";
-    let r_ui = scan_source_with_policy(
+    let r_ui = scan_source(
         "crates/isor-mixer-ui/src/rack.rs",
         bad_ui,
         &isor_policy.radar,
@@ -357,6 +357,7 @@ pub fn detach_worker_reference_locked(&mut self) {
         &[],
         None,
         None,
+        &isor_policy.topology,
     );
 
     assert_eq!(report.verdict, ShipVerdict::ChangesRequired);
@@ -431,6 +432,7 @@ pub fn detach_worker_reference_locked(&mut self) {
         &[],
         None,
         None,
+        &isor_policy.topology,
     );
     assert_eq!(clean_r2.verdict, ShipVerdict::Approved);
     assert_eq!(clean_r2.p0_count, 0);
@@ -757,6 +759,7 @@ fn m2_gate_4_in_toto_supply_chain_verification_under_50ms_and_tamper_rejection()
         &stale,
         Some("sha-base"),
         Some("sha-final"),
+        &TopologyPolicy::default(),
     );
     assert_eq!(blocked_report.verdict, ShipVerdict::BlockedReceiptChain);
     assert!(!blocked_report.in_toto_chain_valid);

@@ -3,12 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use orca_engine::KernelEngine;
-use orca_intel::{StackedFactStore, compute_thin_slice, read_inline_snippet};
+use orca_intel::{StackedFactStore, compute_thin_slice, read_inline_snippet, read_line_range};
 use orca_substrate::{
     HermeticBuildEnv, SandboxMode, SandboxPolicy, SlotHandle, run_sandboxed_command,
 };
 use orca_types::{
-    CapToken, OrcaError, OrcaResult, ToolName, normalize_rel_path, now_epoch_ms, sha256_str,
+    CapToken, OrcaError, OrcaResult, RadarPolicy, ToolName, normalize_rel_path, now_epoch_ms,
+    sha256_str,
 };
 use rmcp::handler::server::common::schema_for_input;
 use rmcp::model::{
@@ -29,20 +30,71 @@ use crate::otel::OtelTraceWriter;
 /// macOS `sockaddr_un.sun_path` limit is 104 bytes; keep socket paths safely <= 96 bytes.
 const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96;
 const DEFAULT_LENS_MAX_BYTES: usize = 32 * 1024;
+const DEFAULT_LENS_MAX_LINES: usize = 250;
 const DEFAULT_INLINE_CONTEXT_LINES: u32 = 3;
+
+/// Parses a `path.rs:START-END`, `path.rs:START..END`, `path.rs:START..=END`, or `path.rs:LINE` range query shared by CLI and MCP `lens`.
+pub fn parse_range_query(query: &str) -> OrcaResult<(String, u32, u32)> {
+    let Some((rel, span)) = query.rsplit_once(':') else {
+        return Err(OrcaError::Validation(format!(
+            "invalid range query '{query}': expected '<rel_path>:<start>-<end>' (e.g. crates/foo/src/lib.rs:10-80)"
+        )));
+    };
+    let rel = rel.trim();
+    if rel.is_empty() {
+        return Err(OrcaError::Validation(
+            "range query path must be non-empty".to_string(),
+        ));
+    }
+    let span = span.trim();
+    let (start, end) = if let Some((a, b)) = span
+        .split_once("..=")
+        .or_else(|| span.split_once(".."))
+        .or_else(|| span.split_once('-'))
+    {
+        let s: u32 = a.trim().parse().map_err(|_| {
+            OrcaError::Validation(format!(
+                "invalid start line '{}' in range query '{query}'",
+                a.trim()
+            ))
+        })?;
+        let e: u32 = b.trim().parse().map_err(|_| {
+            OrcaError::Validation(format!(
+                "invalid end line '{}' in range query '{query}'",
+                b.trim()
+            ))
+        })?;
+        (s, e)
+    } else {
+        let s: u32 = span.parse().map_err(|_| {
+            OrcaError::Validation(format!(
+                "invalid line number '{span}' in range query '{query}'"
+            ))
+        })?;
+        (s, s.saturating_add(40))
+    };
+    if start == 0 || end < start {
+        return Err(OrcaError::Validation(format!(
+            "invalid line range {start}-{end}: start must be >= 1 and end >= start"
+        )));
+    }
+    Ok((rel.to_string(), start, end))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct LensInput {
-    /// Query mode: `"file"` (default), `"symbol"`, `"callers"`, `"skeleton"`, `"thin_slice"`, or `"diff_sketch"`.
+    /// Query mode: `"file"` (default), `"symbol"`, `"body"`, `"range"`, `"callers"`, `"skeleton"`, `"thin_slice"`, or `"diff_sketch"`.
     pub mode: Option<String>,
     /// Workspace-relative file path (used by `mode="file"` and `mode="skeleton"`).
     pub rel_path: Option<String>,
-    /// Symbol name, qualified path, or `Type::method` query (used by `symbol`, `callers`, `thin_slice`).
+    /// Symbol name, `Type::method`, or `path.rs:START-END` query (used by `symbol`, `body`, `range`, `callers`, `thin_slice`).
     pub query: Option<String>,
     /// Number of inline source lines `±N` to attach to semantic hits (defaults to 3).
     pub context_lines: Option<u32>,
     /// Producer def-use hop depth for `thin_slice` (defaults to 1, expandable up to 4).
     pub depth: Option<u32>,
+    /// Maximum lines returned by `mode="body"` or `mode="range"` (defaults to 250).
+    pub max_lines: Option<usize>,
     /// Optional maximum byte slice for `mode="file"` (defaults to 32 KiB).
     pub max_bytes: Option<usize>,
 }
@@ -91,6 +143,7 @@ pub struct OcapMcpHandler {
     slot: Arc<SlotHandle>,
     engine: Option<KernelEngine>,
     fact_store: Option<StackedFactStore>,
+    radar_policy: RadarPolicy,
     otel: OtelTraceWriter,
     quant_guard: Arc<QuantitativeGuard>,
     sandbox_mode: SandboxMode,
@@ -112,6 +165,7 @@ impl OcapMcpHandler {
             slot: Arc::new(slot),
             engine,
             fact_store: None,
+            radar_policy: RadarPolicy::default(),
             otel,
             quant_guard,
             sandbox_mode,
@@ -120,9 +174,15 @@ impl OcapMcpHandler {
     }
 
     /// Attaches an `S-Glean` `StackedFactStore` enabling sub-ms semantic Pull Lens queries
-    /// (`symbol`, `callers ±3L`, `skeleton`, `thin_slice`, `diff_sketch`).
+    /// (`symbol`, `body`, `range`, `callers ±3L`, `skeleton`, `thin_slice`, `diff_sketch`).
     pub fn with_fact_store(mut self, fact_store: StackedFactStore) -> Self {
         self.fact_store = Some(fact_store);
+        self
+    }
+
+    /// Attaches the repository's declarative `RadarPolicy` for instant `edit_in_frame` feedback.
+    pub fn with_radar_policy(mut self, radar_policy: RadarPolicy) -> Self {
+        self.radar_policy = radar_policy;
         self
     }
 
@@ -136,7 +196,7 @@ impl OcapMcpHandler {
             let spec = match tool {
                 ToolName::Lens => Tool::new(
                     ToolName::Lens.as_str(),
-                    "Unified Pull Lens (file | symbol | callers +-3L | skeleton | thin_slice | diff_sketch) confined to authorized read_roots and denying held-out oracles.",
+                    "Unified Pull Lens (file | symbol | body | range | callers +-3L | skeleton | thin_slice | diff_sketch) confined to authorized read_roots and denying held-out oracles.",
                     schema_for_input::<LensInput>()
                         .map_err(|e| ErrorData::internal_error(e, None))?,
                 ),
@@ -255,6 +315,77 @@ impl OcapMcpHandler {
                     "matches": authorized,
                 }))
             }
+            "body" => {
+                let q = input.query.as_deref().ok_or_else(|| {
+                    OrcaError::Validation("lens mode='body' requires 'query'".to_string())
+                })?;
+                let max_lines = input.max_lines.unwrap_or(DEFAULT_LENS_MAX_LINES);
+                let store = self.require_fact_store()?;
+                let raw_matches = store.lookup_symbol(q, 5)?;
+                let mut authorized = Vec::new();
+                for node in raw_matches {
+                    if self.cap_token.can_read(&node.rel_path).unwrap_or(false) {
+                        let (eff_start, eff_end, total_file_lines, truncated, body) =
+                            read_line_range(
+                                store.active_source_root(),
+                                &node.rel_path,
+                                node.start_line,
+                                node.end_line,
+                                max_lines,
+                            )?;
+                        authorized.push(serde_json::json!({
+                            "symbol_id": node.symbol_id,
+                            "qualified_name": node.qualified_name,
+                            "rel_path": node.rel_path,
+                            "start_line": eff_start,
+                            "end_line": eff_end,
+                            "total_file_lines": total_file_lines,
+                            "truncated": truncated,
+                            "body": body,
+                        }));
+                    }
+                }
+                if authorized.is_empty() {
+                    return Ok(serde_json::json!({
+                        "mode": "body",
+                        "status": "no_confident_match",
+                        "query": q,
+                        "matches": [],
+                    }));
+                }
+                Ok(serde_json::json!({
+                    "mode": "body",
+                    "status": "ok",
+                    "query": q,
+                    "matches": authorized,
+                }))
+            }
+            "range" => {
+                let q = input.query.as_deref().ok_or_else(|| {
+                    OrcaError::Validation("lens mode='range' requires 'query'".to_string())
+                })?;
+                let max_lines = input.max_lines.unwrap_or(DEFAULT_LENS_MAX_LINES);
+                let (rel_path, start, end) = parse_range_query(q)?;
+                ContextualGuard::check_read(&self.cap_token, &rel_path)?;
+                let norm = normalize_rel_path(&rel_path)?;
+                let source_root = self
+                    .fact_store
+                    .as_ref()
+                    .map(|s| s.active_source_root())
+                    .unwrap_or(self.slot.slot_root.as_path());
+                let (eff_start, eff_end, total_file_lines, truncated, content) =
+                    read_line_range(source_root, &norm, start, end, max_lines)?;
+                Ok(serde_json::json!({
+                    "mode": "range",
+                    "status": "ok",
+                    "rel_path": norm,
+                    "start_line": eff_start,
+                    "end_line": eff_end,
+                    "total_file_lines": total_file_lines,
+                    "truncated": truncated,
+                    "content": content,
+                }))
+            }
             "callers" => {
                 let q = input.query.as_deref().ok_or_else(|| {
                     OrcaError::Validation("lens mode='callers' requires 'query'".to_string())
@@ -326,7 +457,7 @@ impl OcapMcpHandler {
                 }))
             }
             other => Err(OrcaError::Validation(format!(
-                "unsupported lens mode '{other}': expected file|symbol|callers|skeleton|thin_slice|diff_sketch"
+                "unsupported lens mode '{other}': expected file|symbol|body|range|callers|skeleton|thin_slice|diff_sketch"
             ))),
         }
     }
@@ -378,11 +509,12 @@ impl OcapMcpHandler {
                 fs::write(&full_path, input.content.as_bytes())?;
 
                 // SWE-agent ACI Rule #2 (Edit-with-Instant-Feedback):
-                // Immediate lossless `ra_ap_syntax` parse + 6-class static radar check (< 5 ms).
+                // Immediate lossless `ra_ap_syntax` parse + policy-configured static radar check (< 5 ms).
                 let (syntax_ok, parse_error_count, radar_blocking_count, radar_messages) =
                     if norm.ends_with(".rs") {
                         let parsed = orca_intel::parse_rust_file("slot", &norm, &input.content);
-                        let radar = orca_verify::scan_source_for_radar(&norm, &input.content);
+                        let radar =
+                            orca_verify::scan_source(&norm, &input.content, &self.radar_policy);
                         let blocking: Vec<String> = radar
                             .iter()
                             .filter(|r| {

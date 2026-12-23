@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use orca_kernel::{BotPackManifest, validate_bot_packs, validate_bot_packs_with_policy};
+use orca_kernel::{BotPackManifest, validate_bot_packs};
 use orca_types::{CapabilityArchetype, OrcaError, OrcaResult, PackAxiomPolicy};
 use tempfile::TempDir;
 
@@ -28,7 +28,6 @@ fn live_cli_set() -> BTreeSet<String> {
         "deliver",
         "gc",
         "policy",
-        "init-policy",
         "dag",
         "index",
         "lens",
@@ -156,20 +155,12 @@ fn v040_gate_1_shipped_bot_packs_pass_all_5_axioms_zero_pollution_and_zero_advis
         );
     }
 
-    // 2. Verify every shipped role.json declares explicit CapabilityArchetype and ZERO hardcoded capsule magic constants!
+    // 2. Verify every shipped role.json declares explicit CapabilityArchetype!
     for role_id in ["lead", "core", "backend", "frontend", "audit", "ops"] {
         let raw = fs::read_to_string(packs_dir.join(role_id).join("role.json"))?;
         let manifest: BotPackManifest = serde_json::from_str(&raw)?;
-        assert!(
-            manifest.archetype.is_some(),
-            "bot pack '{role_id}' must explicitly declare archetype"
-        );
-        assert_eq!(
-            manifest.max_push_capsule_lines, None,
-            "bot pack '{role_id}' must inherit capsule budget from .orca/policy.toml (no hardcoded 400L constant)"
-        );
         if role_id == "ops" {
-            assert_eq!(manifest.archetype, Some(CapabilityArchetype::ReliabilitySteward));
+            assert_eq!(manifest.archetype, CapabilityArchetype::ReliabilitySteward);
             assert!(!manifest.irreversible_effects.is_empty());
             assert!(manifest.requires_human_gate);
         }
@@ -195,7 +186,7 @@ fn v040_gate_1_shipped_bot_packs_pass_all_5_axioms_zero_pollution_and_zero_advis
         ],
         ..PackAxiomPolicy::default()
     };
-    let report = validate_bot_packs_with_policy(&packs_dir, &live_cli_set(), &strict_agnostic)?;
+    let report = validate_bot_packs(&packs_dir, &live_cli_set(), &strict_agnostic)?;
     assert_eq!(report.total_packs, 6);
     assert_eq!(report.reference_files_verified, 6);
     assert!(report.advisories.is_empty());
@@ -206,6 +197,7 @@ fn v040_gate_1_shipped_bot_packs_pass_all_5_axioms_zero_pollution_and_zero_advis
 #[test]
 fn v040_gate_2_all_5_formal_axioms_independently_reject_violations() -> OrcaResult<()> {
     let live = live_cli_set();
+    let default_axioms = PackAxiomPolicy::default();
 
     // Axiom 1: Clark-Wilson Separation of Duties (Controller holding EditInFrame, or Worker holding Admit).
     {
@@ -228,7 +220,7 @@ fn v040_gate_2_all_5_formal_axioms_independently_reject_violations() -> OrcaResu
                 references: &[],
             },
         )?;
-        let err = validate_bot_packs(tmp.path(), &live);
+        let err = validate_bot_packs(tmp.path(), &live, &default_axioms);
         assert!(matches!(err, Err(OrcaError::CapabilityViolation(_))));
     }
 
@@ -253,7 +245,7 @@ fn v040_gate_2_all_5_formal_axioms_independently_reject_violations() -> OrcaResu
                 references: &[],
             },
         )?;
-        let err = validate_bot_packs(tmp.path(), &live);
+        let err = validate_bot_packs(tmp.path(), &live, &default_axioms);
         assert!(matches!(err, Err(OrcaError::CapabilityViolation(_))));
     }
 
@@ -278,7 +270,7 @@ fn v040_gate_2_all_5_formal_axioms_independently_reject_violations() -> OrcaResu
                 references: &[],
             },
         )?;
-        let err = validate_bot_packs(tmp.path(), &live);
+        let err = validate_bot_packs(tmp.path(), &live, &default_axioms);
         assert!(
             matches!(err, Err(OrcaError::CapabilityViolation(_))),
             "Axiom 3 must reject irreversible_effects without requires_human_gate=true, got {err:?}"
@@ -324,7 +316,7 @@ fn v040_gate_2_all_5_formal_axioms_independently_reject_violations() -> OrcaResu
                 references: &[],
             },
         )?;
-        let err = validate_bot_packs(tmp.path(), &live);
+        let err = validate_bot_packs(tmp.path(), &live, &default_axioms);
         assert!(
             matches!(err, Err(OrcaError::FrameViolation(_))),
             "Axiom 4 must reject overlapping DomainExecutor tier_tags, got {err:?}"
@@ -352,7 +344,7 @@ fn v040_gate_2_all_5_formal_axioms_independently_reject_violations() -> OrcaResu
                 references: &[],
             },
         )?;
-        let err = validate_bot_packs(tmp.path(), &live);
+        let err = validate_bot_packs(tmp.path(), &live, &default_axioms);
         assert!(
             matches!(err, Err(OrcaError::NotFound(_))),
             "Axiom 5 must reject dangling references/*.md link, got {err:?}"
@@ -365,6 +357,7 @@ fn v040_gate_2_all_5_formal_axioms_independently_reject_violations() -> OrcaResu
 #[test]
 fn v040_gate_3_soft_intent_hygiene_telemetry_and_policy_term_enforcement() -> OrcaResult<()> {
     let live = live_cli_set();
+    let default_axioms = PackAxiomPolicy::default();
     let tmp = TempDir::new()?;
 
     materialize_pack(
@@ -387,7 +380,7 @@ fn v040_gate_3_soft_intent_hygiene_telemetry_and_policy_term_enforcement() -> Or
     )?;
 
     // 1. Soft hygiene check does NOT hard-block, but surfaces an actionable advisory!
-    let report = validate_bot_packs(tmp.path(), &live)?;
+    let report = validate_bot_packs(tmp.path(), &live, &default_axioms)?;
     assert_eq!(report.total_packs, 1);
     assert_eq!(report.reference_files_verified, 1);
     assert!(
@@ -404,7 +397,7 @@ fn v040_gate_3_soft_intent_hygiene_telemetry_and_policy_term_enforcement() -> Or
         forbidden_pack_terms: vec!["project-zephyr".to_string()],
         ..PackAxiomPolicy::default()
     };
-    let err = validate_bot_packs_with_policy(tmp.path(), &live, &strict_policy);
+    let err = validate_bot_packs(tmp.path(), &live, &strict_policy);
     assert!(
         matches!(err, Err(OrcaError::Validation(_))),
         "forbidden_pack_terms must reject leaked project term inside references/*.md, got {err:?}"

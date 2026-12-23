@@ -6,7 +6,7 @@ use orca_intel::{
 };
 use orca_types::{OrcaError, OrcaResult};
 
-use crate::cli_ops::parse_range_query;
+use orca_kernel::mcp::parse_range_query;
 
 pub fn handle_dag(repo: &Path) -> OrcaResult<()> {
     let dag = WorkspaceDag::load_from_cargo_metadata(repo)?;
