@@ -46,9 +46,12 @@ jobs:
 
       - name: End-to-end installer smoke test
         run: |
-          ORCA_HOME="${RUNNER_TEMP}/orca-install-ci" bash scripts/install-orca-kernel.sh
-          test -x "${RUNNER_TEMP}/orca-install-ci/bin/orca-kernel"
+          ORCA_KERNEL_HOME="${RUNNER_TEMP}/orca-kernel-ci" bash scripts/install-orca-kernel.sh
+          test -x "${RUNNER_TEMP}/orca-kernel-ci/bin/orca-kernel"
           for role in lead core backend frontend audit ops; do
-            test -f "${RUNNER_TEMP}/orca-install-ci/bots/${role}/SOUL.md"
-            test -f "${RUNNER_TEMP}/orca-install-ci/bots/${role}/role.json"
+            test -f "${RUNNER_TEMP}/orca-kernel-ci/packs/${role}/SOUL.md"
+            test -f "${RUNNER_TEMP}/orca-kernel-ci/packs/${role}/role.json"
           done
+          test -f "${HOME}/.agents/skills/orca-kernel-worker/SKILL.md"
+          test ! -d "${HOME}/.orca/bots"
+          "${RUNNER_TEMP}/orca-kernel-ci/bin/orca-kernel" skills get worker >/dev/null
