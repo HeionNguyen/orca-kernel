@@ -419,7 +419,7 @@ fn v070_p1_gate_3_cargo_dag_boundary_verifier_catches_manifest_inversions_withou
 #[tokio::test]
 async fn v070_p1_gate_4_live_mcp_lens_body_and_range_parity_with_ocap_guard() -> OrcaResult<()> {
     use orca_intel::StackedFactStore;
-    use orca_kernel::{OcapMcpHandler, OcapSocketServer, OtelTraceWriter, connect_ocap_client};
+    use orca_kernel::{OcapMcpHandler, OtelTraceWriter, connect_ocap_duplex_client};
     use orca_substrate::{SandboxMode, SlotManager};
     use orca_types::{CapToken, DEFAULT_HELD_OUT_PREFIX, RoleKind, ToolName, now_epoch_ms};
     use rmcp::model::CallToolRequestParams;
@@ -433,7 +433,6 @@ async fn v070_p1_gate_4_live_mcp_lens_body_and_range_parity_with_ocap_guard() ->
     }
 
     let tmp = TempDir::new()?;
-    let sock_dir = tempfile::Builder::new().prefix("p5-").tempdir_in("/tmp")?;
     let repo = tmp.path().join("repo");
     let state = tmp.path().join("state");
 
@@ -487,8 +486,7 @@ async fn v070_p1_gate_4_live_mcp_lens_body_and_range_parity_with_ocap_guard() ->
         false,
     )
     .with_fact_store(store);
-    let server = OcapSocketServer::bind(sock_dir.path().join("lens.sock"), handler)?;
-    let client = connect_ocap_client(server.socket_path(), "p5-lens-client").await?;
+    let client = connect_ocap_duplex_client(handler, "p5-lens-client").await?;
 
     // 1. Live MCP `lens` mode="body" returns exact method implementation!
     let body_res = client
@@ -540,7 +538,6 @@ async fn v070_p1_gate_4_live_mcp_lens_body_and_range_parity_with_ocap_guard() ->
     );
 
     let _ = client.cancel().await;
-    server.shutdown();
     Ok(())
 }
 

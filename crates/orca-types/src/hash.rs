@@ -38,6 +38,49 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Pure-Rust RFC 2104 HMAC-SHA256 returning a lowercase 64-character hexadecimal digest.
+pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let mut key_hasher = Sha256::new();
+        key_hasher.update(key);
+        let hashed = key_hasher.finalize();
+        key_block[..hashed.len()].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    hex_encode(&outer.finalize())
+}
+
+/// Constant-time byte-slice comparison preventing timing side-channels on HMAC verification.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// Normalizes a workspace-relative path, rejecting absolute paths, NUL bytes, and parent (`..`) traversal.
 ///
 /// Trailing slashes are stripped so directory prefixes match consistently via boundary-aware comparison.
@@ -111,5 +154,37 @@ pub fn now_epoch_ms() -> i64 {
     match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
         Ok(dur) => i64::try_from(dur.as_millis()).unwrap_or(i64::MAX),
         Err(_) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hmac_sha256_matches_rfc4231_test_vectors() {
+        // RFC 4231 Case 1: key = 20x 0x0b, data = "Hi There"
+        let key1 = [0x0bu8; 20];
+        assert_eq!(
+            hmac_sha256_hex(&key1, b"Hi There"),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+
+        // RFC 4231 Case 2: key = "Jefe", data = "what do ya want for nothing?"
+        assert_eq!(
+            hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+
+        // RFC 4231 Case 6: long key (> 64 bytes, 131x 0xaa)
+        let key6 = [0xaau8; 131];
+        assert_eq!(
+            hmac_sha256_hex(&key6, b"Test Using Larger Than Block-Size Key - Hash Key First"),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+
+        assert!(constant_time_eq(b"abcdef", b"abcdef"));
+        assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
+        assert!(!constant_time_eq(b"abcdef", b"abcde"));
     }
 }

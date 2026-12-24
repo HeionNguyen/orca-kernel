@@ -37,7 +37,7 @@ echo "[orca-kernel] Installed worker skill: $HOME/.agents/skills/orca-kernel-wor
 echo ""
 echo "Next steps for StablyAI Orca:"
 echo "  1. In Orca Settings -> MCP servers, add ONE Host MCP server (command, Shared process = OFF):"
-echo "       $INSTALL_BIN_DIR/orca-kernel serve-mcp"
+echo "       $INSTALL_BIN_DIR/orca-kernel serve-mcp --auto-discover"
 echo "  2. Create your 6 Control Bots (lead, core, backend, frontend, audit, ops) in Orca UI"
 echo "     with 'Use host MCP servers' enabled and add them to a Bot Group."
 echo "  3. Sync SOUL.md (Mode S1) and skills/orca-kernel-<role>/ safely without touching MEMORY.md:"

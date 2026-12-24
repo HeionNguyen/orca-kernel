@@ -6,7 +6,7 @@ use orca_contract::{
     compile_contract_from_dag, compile_quotient_fix_contract, project_push_capsule,
 };
 use orca_intel::{StackedFactStore, WorkspaceDag};
-use orca_kernel::{OcapMcpHandler, OcapSocketServer, OtelTraceWriter, connect_ocap_client};
+use orca_kernel::{OcapMcpHandler, OtelTraceWriter, connect_ocap_duplex_client};
 use orca_substrate::{SandboxMode, SlotManager};
 use orca_types::{
     ApiChangeKind, AuditFinding, CapToken, DEFAULT_HELD_OUT_PREFIX, FindingSeverity,
@@ -109,10 +109,6 @@ fn tool_req(name: &'static str, val: serde_json::Value) -> CallToolRequestParams
         serde_json::Value::Object(map) => req.with_arguments(map),
         _ => req,
     }
-}
-
-fn short_sock_dir() -> OrcaResult<TempDir> {
-    Ok(tempfile::Builder::new().prefix("m1-").tempdir_in("/tmp")?)
 }
 
 #[test]
@@ -425,7 +421,6 @@ fn m1_gate_4_push_capsule_400l_budget_and_quotient_fix_hermetic() -> OrcaResult<
 #[tokio::test]
 async fn m1_gate_5_unified_mcp_lens_inline_3l_over_unix_socket() -> OrcaResult<()> {
     let tmp = TempDir::new()?;
-    let sock_dir = short_sock_dir()?;
     let repo = tmp.path().join("repo");
     let state = tmp.path().join("state");
 
@@ -515,8 +510,7 @@ pub fn invoke_audio(core: &AudioCore, sample: i32) -> i32 {
         false,
     )
     .with_fact_store(store);
-    let server = OcapSocketServer::bind(sock_dir.path().join("lens.sock"), handler)?;
-    let client = connect_ocap_client(server.socket_path(), "m1-lens-client").await?;
+    let client = connect_ocap_duplex_client(handler, "m1-lens-client").await?;
 
     // 1. `skeleton` returns nested `AudioCore -> process`.
     let skel_res = client
@@ -590,6 +584,5 @@ pub fn invoke_audio(core: &AudioCore, sample: i32) -> i32 {
     assert!(held_out_skel.is_err());
 
     let _ = client.cancel().await;
-    server.shutdown();
     Ok(())
 }

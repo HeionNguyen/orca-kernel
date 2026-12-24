@@ -8,7 +8,7 @@ use orca_contract::validate_contract_ir;
 use orca_engine::KernelEngine;
 use orca_intel::WorkspaceDag;
 use orca_kernel::{
-    OcapMcpHandler, OcapSocketServer, OtelTraceWriter, compute_scorecard, connect_ocap_client,
+    OcapMcpHandler, OtelTraceWriter, compute_scorecard, connect_ocap_duplex_client,
 };
 use orca_substrate::{
     SandboxMode, SlotManager, TreeSnapshot, commit_wave_transactional, extract_scoped_patch,
@@ -29,11 +29,6 @@ fn tool_req(name: &'static str, val: serde_json::Value) -> CallToolRequestParams
         serde_json::Value::Object(map) => req.with_arguments(map),
         _ => req,
     }
-}
-
-fn short_sock_dir() -> OrcaResult<TempDir> {
-    // Keep Unix socket path strictly short (<= 96 bytes on macOS sockaddr_un).
-    Ok(tempfile::Builder::new().prefix("ok-").tempdir_in("/tmp")?)
 }
 
 fn build_four_stage_contract(base_hash: &str) -> OrcaResult<ContractIR> {
@@ -80,7 +75,6 @@ fn build_four_stage_contract(base_hash: &str) -> OrcaResult<ContractIR> {
 #[tokio::test]
 async fn chaos_1_four_worker_parallel_cow_and_exact_barrier() -> OrcaResult<()> {
     let workspace = TempDir::new()?;
-    let sock_dir = short_sock_dir()?;
     let repo = workspace.path().join("repo");
     let state = workspace.path().join("state");
     for i in 0..4u32 {
@@ -123,7 +117,6 @@ async fn chaos_1_four_worker_parallel_cow_and_exact_barrier() -> OrcaResult<()> 
         let stage = contract.stages[i as usize].clone();
         let contract_hash = report.contract_hash.clone();
         let slot = slot_mgr.provision_slot(&format!("slot-{i}"), &repo)?;
-        let sock_path = sock_dir.path().join(format!("w{i}.sock"));
         let engine_c = engine.clone();
         let otel_c = otel.clone();
         let fire_counter = Arc::clone(&barrier_fire_counter);
@@ -156,10 +149,9 @@ async fn chaos_1_four_worker_parallel_cow_and_exact_barrier() -> OrcaResult<()> 
                 SandboxMode::TransactionalAirlock,
                 false,
             );
-            let server = OcapSocketServer::bind(&sock_path, handler)?;
-            let client = connect_ocap_client(server.socket_path(), &format!("worker-{i}")).await?;
+            let client = connect_ocap_duplex_client(handler, &format!("worker-{i}")).await?;
 
-            // Worker edits strictly inside its own frame via OCap MCP Unix socket.
+            // Worker edits strictly inside its own frame via OCap MCP duplex channel.
             let res = client
                 .call_tool(tool_req(
                     "edit_in_frame",
@@ -173,7 +165,6 @@ async fn chaos_1_four_worker_parallel_cow_and_exact_barrier() -> OrcaResult<()> 
             assert!(!res.is_error.unwrap_or(false));
 
             let _ = client.cancel().await;
-            server.shutdown();
 
             // Run deterministic oracle & mint Candidate-Bound AssuranceReceipt.
             let runner = DetachedActivityRunner::new(SandboxMode::TransactionalAirlock, true);
@@ -254,7 +245,6 @@ async fn chaos_1_four_worker_parallel_cow_and_exact_barrier() -> OrcaResult<()> 
 #[tokio::test]
 async fn chaos_2_adversarial_out_of_scope_write_and_held_out_oracle_defense() -> OrcaResult<()> {
     let workspace = TempDir::new()?;
-    let sock_dir = short_sock_dir()?;
     let repo = workspace.path().join("repo");
     let state = workspace.path().join("state");
     fs::create_dir_all(repo.join("crates/a/src"))?;
@@ -287,8 +277,7 @@ async fn chaos_2_adversarial_out_of_scope_write_and_held_out_oracle_defense() ->
         now_epoch_ms() + 300_000,
         None,
     )?;
-    let worker_server = OcapSocketServer::bind(
-        sock_dir.path().join("rogue.sock"),
+    let worker_client = connect_ocap_duplex_client(
         OcapMcpHandler::new(
             worker_token,
             slot.clone(),
@@ -297,8 +286,9 @@ async fn chaos_2_adversarial_out_of_scope_write_and_held_out_oracle_defense() ->
             SandboxMode::TransactionalAirlock,
             false,
         ),
-    )?;
-    let worker_client = connect_ocap_client(worker_server.socket_path(), "rogue-worker").await?;
+        "rogue-worker",
+    )
+    .await?;
 
     // Worker tool list MUST NOT include `admit`.
     let worker_tools = worker_client
@@ -368,9 +358,8 @@ async fn chaos_2_adversarial_out_of_scope_write_and_held_out_oracle_defense() ->
     assert!(worker_admit.is_err());
 
     let _ = worker_client.cancel().await;
-    worker_server.shutdown();
 
-    // 2. Auditor socket MUST NOT see or execute `edit_in_frame`.
+    // 2. Auditor handler MUST NOT see or execute `edit_in_frame`.
     let auditor_token = CapToken::new(
         "tok-auditor".into(),
         "run-chaos-2".into(),
@@ -386,8 +375,7 @@ async fn chaos_2_adversarial_out_of_scope_write_and_held_out_oracle_defense() ->
         now_epoch_ms() + 300_000,
         None,
     )?;
-    let auditor_server = OcapSocketServer::bind(
-        sock_dir.path().join("aud.sock"),
+    let auditor_client = connect_ocap_duplex_client(
         OcapMcpHandler::new(
             auditor_token,
             slot,
@@ -396,8 +384,9 @@ async fn chaos_2_adversarial_out_of_scope_write_and_held_out_oracle_defense() ->
             SandboxMode::TransactionalAirlock,
             false,
         ),
-    )?;
-    let auditor_client = connect_ocap_client(auditor_server.socket_path(), "auditor").await?;
+        "auditor",
+    )
+    .await?;
 
     let auditor_tools = auditor_client
         .list_tools(None)
@@ -424,7 +413,6 @@ async fn chaos_2_adversarial_out_of_scope_write_and_held_out_oracle_defense() ->
     assert!(auditor_edit.is_err());
 
     let _ = auditor_client.cancel().await;
-    auditor_server.shutdown();
     Ok(())
 }
 
@@ -579,7 +567,6 @@ fn chaos_4_crash_and_deterministic_replay_recovery() -> OrcaResult<()> {
 #[tokio::test]
 async fn chaos_5_monotone_attenuation_four_guards_and_otel_scorecard() -> OrcaResult<()> {
     let workspace = TempDir::new()?;
-    let sock_dir = short_sock_dir()?;
     let repo = workspace.path().join("repo");
     let state = workspace.path().join("state");
     fs::create_dir_all(repo.join("crates/a/src"))?;
@@ -624,9 +611,8 @@ async fn chaos_5_monotone_attenuation_four_guards_and_otel_scorecard() -> OrcaRe
     });
     assert!(widen_attempt.is_err());
 
-    // 2. Quantitative + Qualitative Guards over live Unix socket.
-    let worker_server = OcapSocketServer::bind(
-        sock_dir.path().join("g5w.sock"),
+    // 2. Quantitative + Qualitative Guards over live duplex MCP channel.
+    let w_client = connect_ocap_duplex_client(
         OcapMcpHandler::new(
             parent,
             slot.clone(),
@@ -635,8 +621,9 @@ async fn chaos_5_monotone_attenuation_four_guards_and_otel_scorecard() -> OrcaRe
             SandboxMode::TransactionalAirlock,
             false,
         ),
-    )?;
-    let w_client = connect_ocap_client(worker_server.socket_path(), "g5-worker").await?;
+        "g5-worker",
+    )
+    .await?;
 
     // Call 1 (Qualitative guard blocks secret material).
     let secret_edit = w_client
@@ -673,9 +660,8 @@ async fn chaos_5_monotone_attenuation_four_guards_and_otel_scorecard() -> OrcaRe
     assert!(budget_exceeded.is_err());
 
     let _ = w_client.cancel().await;
-    worker_server.shutdown();
 
-    // 3. Class 4 Human Gate Guard on Verifier `admit` socket.
+    // 3. Class 4 Human Gate Guard on Verifier `admit` handler.
     let verifier_token = CapToken::new(
         "tok-verifier".into(),
         "run-chaos-5".into(),
@@ -691,8 +677,7 @@ async fn chaos_5_monotone_attenuation_four_guards_and_otel_scorecard() -> OrcaRe
         now_epoch_ms() + 300_000,
         None,
     )?;
-    let verifier_server = OcapSocketServer::bind(
-        sock_dir.path().join("g5v.sock"),
+    let v_client = connect_ocap_duplex_client(
         OcapMcpHandler::new(
             verifier_token,
             slot,
@@ -701,8 +686,9 @@ async fn chaos_5_monotone_attenuation_four_guards_and_otel_scorecard() -> OrcaRe
             SandboxMode::TransactionalAirlock,
             true, // Require approved Human Gate for admit!
         ),
-    )?;
-    let v_client = connect_ocap_client(verifier_server.socket_path(), "g5-verifier").await?;
+        "g5-verifier",
+    )
+    .await?;
 
     let stage_id = "stage-a";
     let cand_hash = "cand-hash-abc";
@@ -787,7 +773,6 @@ async fn chaos_5_monotone_attenuation_four_guards_and_otel_scorecard() -> OrcaRe
     assert!(!ok_call.is_error.unwrap_or(false));
 
     let _ = v_client.cancel().await;
-    verifier_server.shutdown();
 
     // 4. Verify OTel GenAI Scorecard records every guard block & zero crashes.
     let scorecard = compute_scorecard("run-chaos-5", &engine, Some(&trace_path))?;

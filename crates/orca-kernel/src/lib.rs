@@ -1,8 +1,10 @@
 pub mod botpacks;
 pub mod guards;
 pub mod mcp;
+pub mod mcp_autodiscover;
 pub mod otel;
 pub mod skills;
+pub mod stage_lease;
 pub mod sync_bots;
 
 pub use botpacks::{
@@ -14,15 +16,20 @@ pub use guards::{
     ContextualGuard, HumanGateGuard, QualitativeGuard, QuantitativeGuard, QuantitativeUsage,
 };
 pub use mcp::{
-    AdmitInput, CheckpointInput, EditInFrameInput, LensInput, OcapMcpHandler, OcapSocketServer,
-    VerifyInput, connect_ocap_client, parse_range_query,
+    AdmitInput, CheckpointInput, EditInFrameInput, LensInput, OcapMcpHandler, VerifyInput,
+    connect_ocap_duplex_client, connect_ocap_stdio_process, parse_range_query, serve_mcp_stdio,
 };
+pub use mcp_autodiscover::{AutoDiscoverConfig, AutoDiscoverMcpHandler, ResolvedMcpContextKind};
 pub use otel::{
     OtelTraceWriter, compute_calibration_profile, compute_scorecard, read_otel_spans,
 };
 pub use skills::{
     SkillTopicInfo, WORKER_SKILL_MD, WORKER_UNIVERSAL_SKILL_DIR_NAME, WORKER_UNIVERSAL_STUB_MD,
     default_worker_skill_dir, get_skill_document, install_worker_skill_stub, list_skill_topics,
+};
+pub use stage_lease::{
+    BindStageLeaseRequest, DEFAULT_STAGE_LEASE_TTL_SECS, bind_stage_lease, find_stage_lease_upward,
+    load_and_verify_stage_lease, load_lease_key, load_or_create_lease_key, unbind_stage_lease,
 };
 pub use sync_bots::{
     BotSyncPlanItem, KERNEL_BOT_SKILL_DIR_PREFIX, OrcaBotHomeInfo, SyncBotsOptions, SyncBotsReport,

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use orca_kernel::connect_ocap_client;
+use orca_kernel::connect_ocap_stdio_process;
 use orca_types::{OrcaError, OrcaResult};
 use rmcp::model::CallToolRequestParams;
 use tempfile::TempDir;
@@ -569,45 +569,57 @@ fn v020_item_6_cli_slot_cow_sandbox_exec_and_transactional_commit() -> OrcaResul
 }
 
 #[tokio::test]
-async fn v020_item_4_cli_serve_mcp_binds_ocap_uds_and_serves_worker_tools() -> OrcaResult<()> {
+async fn v020_item_4_cli_serve_mcp_auto_discovers_stage_lease_over_stdio() -> OrcaResult<()> {
     let tmp = TempDir::new()?;
     let repo = tmp.path().join("repo");
     fs::create_dir_all(repo.join("crates/a/src"))?;
     fs::write(repo.join("crates/a/src/lib.rs"), "pub fn ping() -> u32 { 7 }\n")?;
 
-    let sock_dir = tempfile::Builder::new().prefix("mcp-").tempdir_in("/tmp")?;
-    let sock_path = sock_dir.path().join("w.sock");
-
-    let mut child = tokio::process::Command::new(orca_bin())
+    // Bind a signed StageLease via CLI `orca-kernel stage bind`.
+    let bind_out = Command::new(orca_bin())
         .args([
-            "serve-mcp",
-            "--socket",
-            &sock_path.to_string_lossy(),
+            "--run-id",
+            "v020-run",
+            "stage",
+            "bind",
             "--repo",
             &repo.to_string_lossy(),
-            "--role",
-            "worker",
+            "--worktree",
+            &repo.to_string_lossy(),
             "--stage",
             "stage-a",
+            "--pack",
+            "backend",
+            "--base-sha",
+            "deadbeef",
             "--write-footprint",
             "crates/a",
-            "--max-seconds",
-            "8",
         ])
+        .output()?;
+    assert!(
+        bind_out.status.success(),
+        "stage bind failed: {}",
+        String::from_utf8_lossy(&bind_out.stderr)
+    );
+
+    let mut child = tokio::process::Command::new(orca_bin())
+        .args(["serve-mcp", "--auto-discover"])
+        .current_dir(&repo)
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
 
-    // Wait briefly for the Unix socket file to appear.
-    for _ in 0..40 {
-        if sock_path.exists() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(sock_path.exists(), "serve-mcp did not bind Unix socket");
+    let child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| OrcaError::Internal("missing child stdout".into()))?;
+    let child_stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| OrcaError::Internal("missing child stdin".into()))?;
 
-    let client = connect_ocap_client(&sock_path, "v020-test-client").await?;
+    let client = connect_ocap_stdio_process(child_stdout, child_stdin, "v020-test-client").await?;
     let tools = client
         .peer()
         .list_all_tools()
@@ -633,7 +645,7 @@ async fn v020_item_4_cli_serve_mcp_binds_ocap_uds_and_serves_worker_tools() -> O
         .map_err(|e| OrcaError::Internal(format!("lens call failed: {e}")))?;
     assert!(call_res.is_error != Some(true));
 
-    drop(client);
+    let _ = client.cancel().await;
     let _ = child.kill().await;
     let _ = child.wait().await;
     Ok(())

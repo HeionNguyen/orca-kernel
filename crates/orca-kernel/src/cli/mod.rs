@@ -11,6 +11,7 @@ pub mod runtime;
 pub mod schema;
 pub mod skills;
 pub mod slot;
+pub mod stage;
 pub mod sync_bots;
 pub mod telemetry;
 pub mod verify;
@@ -114,6 +115,7 @@ fn command_tag(cmd: &Commands) -> &'static str {
         Commands::VerifyChain { .. } => "verify-chain",
         Commands::VerifyReceipt { .. } => "verify-receipt",
         Commands::Slot { .. } => "slot",
+        Commands::Stage { .. } => "stage",
         Commands::ServeMcp { .. } => "serve-mcp",
         Commands::Schedule { .. } => "schedule",
         Commands::Barrier { .. } => "barrier",
@@ -353,30 +355,21 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
         Commands::Slot { action } => {
             slot::handle_slot(action, cli.ledger, cli.run_id, cli.policy.as_deref())
         }
+        Commands::Stage { action } => {
+            stage::handle_stage(action, cli.ledger, cli.run_id, cli.policy.as_deref())
+        }
         Commands::ServeMcp {
-            socket,
-            repo,
-            db,
-            role,
-            stage,
-            write_footprint,
-            denied_read,
+            auto_discover: _,
+            cwd,
+            packs_dir,
             strict_kernel,
-            max_seconds,
         } => mcp_cmd::handle_serve_mcp(
             ServeMcpArgs {
-                socket,
-                repo,
-                db,
-                role,
-                stage,
-                write_footprint,
-                denied_read,
+                cwd,
+                packs_dir,
                 strict_kernel,
-                max_seconds,
             },
             cli.policy.as_deref(),
-            telemetry,
         ),
         Commands::Schedule { action } => {
             runtime::handle_schedule(action, cli.ledger, cli.run_id, cli.policy.as_deref())

@@ -15,6 +15,7 @@
     "mint-receipt",
     "record-event",
     "dispatch-spec",
-    "slot"
+    "slot",
+    "stage"
   ]
 }

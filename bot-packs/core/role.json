@@ -17,6 +17,7 @@
     "mint-receipt",
     "record-event",
     "verify-receipt",
-    "slot"
+    "slot",
+    "stage"
   ]
 }

@@ -10,7 +10,7 @@ use orca_contract::{compile_contract_from_dag, project_push_capsule};
 use orca_engine::KernelEngine;
 use orca_intel::{StackedFactStore, WorkspaceDag};
 use orca_kernel::{
-    OcapMcpHandler, OcapSocketServer, OtelTraceWriter, compute_scorecard, connect_ocap_client,
+    OcapMcpHandler, OtelTraceWriter, compute_scorecard, connect_ocap_duplex_client,
     validate_bot_packs,
 };
 use orca_substrate::{
@@ -36,10 +36,6 @@ fn tool_req(name: &'static str, val: serde_json::Value) -> CallToolRequestParams
         serde_json::Value::Object(map) => req.with_arguments(map),
         _ => req,
     }
-}
-
-fn short_sock_dir() -> OrcaResult<TempDir> {
-    Ok(tempfile::Builder::new().prefix("m3-").tempdir_in("/tmp")?)
 }
 
 fn create_slice11_workspace(repo: &Path) -> OrcaResult<()> {
@@ -118,7 +114,6 @@ members = [
 #[tokio::test]
 async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()> {
     let tmp = TempDir::new()?;
-    let sock_dir = short_sock_dir()?;
     let repo = tmp.path().join("slice11-repo");
     let state = tmp.path().join("state");
     create_slice11_workspace(&repo)?;
@@ -258,7 +253,6 @@ async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()
             };
 
             let slot = slot_mgr.provision_slot(&format!("s11-w{wave_idx}-{slot_i}"), &repo)?;
-            let sock_path = sock_dir.path().join(format!("w{wave_idx}_{slot_i}.sock"));
             let engine_c = engine.clone();
             let otel_c = otel.clone();
             let store_c = base_store.clone();
@@ -294,8 +288,7 @@ async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()
                     false,
                 )
                 .with_fact_store(store_c);
-                let server = OcapSocketServer::bind(&sock_path, handler)?;
-                let client = connect_ocap_client(server.socket_path(), &st_clone.stage_id).await?;
+                let client = connect_ocap_duplex_client(handler, &st_clone.stage_id).await?;
 
                 // 1. Worker inspects target via standard MCP `lens` (skeleton).
                 let _ = client
@@ -331,7 +324,6 @@ async fn m3_gate_1_full_e2e_slice11_six_block_dress_rehearsal() -> OrcaResult<()
                     .map_err(|e| OrcaError::Internal(e.to_string()))?;
 
                 let _ = client.cancel().await;
-                server.shutdown();
 
                 let patch = extract_scoped_patch(
                     &st_clone.stage_id,
@@ -623,6 +615,7 @@ fn m3_gate_2_exhaustive_six_bot_packs_and_cli_surface_validation() -> OrcaResult
         "verify-chain",
         "verify-receipt",
         "slot",
+        "stage",
         "serve-mcp",
         "schedule",
         "barrier",
@@ -663,7 +656,6 @@ fn m3_gate_2_exhaustive_six_bot_packs_and_cli_surface_validation() -> OrcaResult
 #[tokio::test]
 async fn m3_gate_3_selective_tier_c_and_instant_edit_in_frame_aci_feedback() -> OrcaResult<()> {
     let tmp = TempDir::new()?;
-    let sock_dir = short_sock_dir()?;
     let repo = tmp.path().join("repo");
     let state = tmp.path().join("state");
     fs::create_dir_all(repo.join("crates/rt-core/src/rt"))?;
@@ -715,8 +707,7 @@ async fn m3_gate_3_selective_tier_c_and_instant_edit_in_frame_aci_feedback() -> 
         now_epoch_ms() + 300_000,
         None,
     )?;
-    let server = OcapSocketServer::bind(
-        sock_dir.path().join("aci.sock"),
+    let client = connect_ocap_duplex_client(
         OcapMcpHandler::new(
             token,
             slot,
@@ -725,8 +716,9 @@ async fn m3_gate_3_selective_tier_c_and_instant_edit_in_frame_aci_feedback() -> 
             SandboxMode::TransactionalAirlock,
             false,
         ),
-    )?;
-    let client = connect_ocap_client(server.socket_path(), "aci-worker").await?;
+        "aci-worker",
+    )
+    .await?;
 
     // Broken Rust syntax -> instant `syntax_ok = false`!
     let broken_syntax = client
@@ -757,6 +749,5 @@ async fn m3_gate_3_selective_tier_c_and_instant_edit_in_frame_aci_feedback() -> 
     assert!(bad_rt_str.contains("\\\"radar_blocking_count\\\":2"));
 
     let _ = client.cancel().await;
-    server.shutdown();
     Ok(())
 }

@@ -24,7 +24,8 @@ pub use autonomy::{
     RunFsmRecord, RunFsmState, SlotLeaseRecord, SlotLeaseStatus,
 };
 pub use capability::{
-    AttenuationRequest, CapToken, CapabilityArchetype, DEFAULT_HELD_OUT_PREFIX, RoleKind, ToolName,
+    AttenuationRequest, CapToken, CapabilityArchetype, DEFAULT_HELD_OUT_PREFIX, RoleKind,
+    STAGE_LEASE_SCHEMA_VERSION, StageLease, ToolName, UnsignedStageLease,
 };
 pub use contract::{
     AssumeGuarantee, AssuranceTier, AuditFinding, ContractIR, FindingSeverity, FrameSpec,
@@ -38,8 +39,8 @@ pub use execution::{
     SettlementOutcome, TaskRecord, TaskStatus, WaveDispatchBundle, WaveScheduleEntry,
 };
 pub use hash::{
-    hex_encode, normalize_rel_path, now_epoch_ms, path_is_within, paths_overlap, sha256_hex,
-    sha256_parts, sha256_str,
+    constant_time_eq, hex_encode, hmac_sha256_hex, normalize_rel_path, now_epoch_ms,
+    path_is_within, paths_overlap, sha256_hex, sha256_parts, sha256_str,
 };
 pub use intel::{
     ApiChangeKind, CoverageGap, CrateFingerprint, DirectedImpactEntry, EdgeKind, InlineHit,

@@ -11,6 +11,7 @@ use crate::cli::run::RunCommands;
 use crate::cli::runtime::{BarrierCommands, ScheduleCommands};
 use crate::cli::skills::SkillsCommands;
 use crate::cli::slot::SlotCommands;
+use crate::cli::stage::StageCommands;
 
 /// `orca-kernel`: Single static durable orchestration, S-Glean, PC-AGC, S-VAA & OCap-ACI binary.
 #[derive(Debug, Parser)]
@@ -287,27 +288,25 @@ pub enum Commands {
         #[command(subcommand)]
         action: SlotCommands,
     },
-    /// Serve an authoritative per-task OCap MCP server (`lens`, `edit_in_frame`, `verify`, `checkpoint`) over UDS.
+    /// Manage HMAC-signed per-worktree Ephemeral Worker stage leases (`bind`, `unbind`).
+    Stage {
+        #[command(subcommand)]
+        action: StageCommands,
+    },
+    /// Serve the single Host OCap MCP gateway over `stdio` with 3-context `cwd` auto-discovery.
     ServeMcp {
+        /// Enable 3-context `cwd` auto-discovery (default `true`; kept as an explicit flag for Orca config clarity).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::SetTrue)]
+        auto_discover: bool,
+        /// Optional working directory override (defaults to current process `cwd` inherited from `orca mcp exec`).
         #[arg(long)]
-        socket: PathBuf,
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
+        cwd: Option<PathBuf>,
+        /// Governance packs directory for Control Bot auto-discovery (defaults to `~/.orca/kernel/packs`).
         #[arg(long)]
-        db: Option<PathBuf>,
-        #[arg(long, default_value = "worker")]
-        role: String,
-        #[arg(long, default_value = "cli-stage")]
-        stage: String,
-        #[arg(long, value_delimiter = ',', num_args = 0..)]
-        write_footprint: Vec<String>,
-        #[arg(long, value_delimiter = ',', num_args = 0..)]
-        denied_read: Vec<String>,
+        packs_dir: Option<PathBuf>,
+        /// Enforce strict OS kernel confinement (`Seatbelt`/`bwrap`) for MCP `verify` calls.
         #[arg(long, default_value_t = false)]
         strict_kernel: bool,
-        /// Optional auto-shutdown timer in seconds (useful for bounded sessions & automated tests).
-        #[arg(long)]
-        max_seconds: Option<u64>,
     },
     /// Closed-loop AIMD Concurrency Controller, RFC 6298 Adaptive RTO & Amdahl Cost-Model Wave Scheduler.
     Schedule {

@@ -17,6 +17,7 @@
     "schema",
     "radar",
     "tier-c",
-    "verify-chain"
+    "verify-chain",
+    "stage"
   ]
 }

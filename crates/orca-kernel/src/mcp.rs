@@ -1,5 +1,4 @@
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use orca_engine::KernelEngine;
@@ -21,14 +20,11 @@ use rmcp::service::{RequestContext, RoleClient, RoleServer, RunningService};
 use rmcp::{ServerHandler, ServiceExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::net::{UnixListener, UnixStream};
-use tokio::task::JoinHandle;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::guards::{ContextualGuard, HumanGateGuard, QualitativeGuard, QuantitativeGuard};
 use crate::otel::OtelTraceWriter;
 
-/// macOS `sockaddr_un.sun_path` limit is 104 bytes; keep socket paths safely <= 96 bytes.
-const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96;
 const DEFAULT_LENS_MAX_BYTES: usize = 32 * 1024;
 const DEFAULT_LENS_MAX_LINES: usize = 250;
 const DEFAULT_INLINE_CONTEXT_LINES: u32 = 3;
@@ -694,90 +690,64 @@ impl ServerHandler for OcapMcpHandler {
     }
 }
 
-/// Running per-task Unix Domain Socket MCP server with RAII socket file cleanup.
-pub struct OcapSocketServer {
-    socket_path: PathBuf,
-    accept_task: JoinHandle<()>,
+/// Serves any `rmcp::ServerHandler` cleanly over `(stdin, stdout)` for StablyAI Orca's Host MCP runner.
+pub async fn serve_mcp_stdio<H>(handler: H) -> OrcaResult<()>
+where
+    H: ServerHandler + Send + 'static,
+{
+    let running = handler
+        .serve((tokio::io::stdin(), tokio::io::stdout()))
+        .await
+        .map_err(|e| OrcaError::Internal(format!("MCP stdio handshake failed: {e}")))?;
+    running
+        .waiting()
+        .await
+        .map_err(|e| OrcaError::Internal(format!("MCP stdio server loop failed: {e}")))?;
+    Ok(())
 }
 
-impl OcapSocketServer {
-    /// Binds a dedicated Unix Domain Socket for `handler`, checking macOS `sun_path` bounds.
-    pub fn bind(socket_path: impl AsRef<Path>, handler: OcapMcpHandler) -> OrcaResult<Self> {
-        let path = socket_path.as_ref().to_path_buf();
-        let path_len = path.as_os_str().len();
-        if path_len > MAX_UNIX_SOCKET_PATH_BYTES {
-            return Err(OrcaError::Validation(format!(
-                "unix socket path length ({path_len} bytes) exceeds safe limit ({MAX_UNIX_SOCKET_PATH_BYTES}): {}",
-                path.display()
-            )));
-        }
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
-        if path.exists() {
-            let _ = fs::remove_file(&path);
-        }
-
-        let listener = UnixListener::bind(&path).map_err(|e| {
-            OrcaError::Io(format!("failed to bind Unix socket {}: {e}", path.display()))
-        })?;
-
-        let accept_task = tokio::spawn(async move {
-            while let Ok((stream, _addr)) = listener.accept().await {
-                let conn_handler = handler.clone();
-                tokio::spawn(async move {
-                    if let Ok(running) = conn_handler.serve(stream).await {
-                        let _ = running.waiting().await;
-                    }
-                });
-            }
-        });
-
-        Ok(Self {
-            socket_path: path,
-            accept_task,
-        })
-    }
-
-    pub fn socket_path(&self) -> &Path {
-        &self.socket_path
-    }
-
-    /// Cleanly aborts the accept loop and unlinks the Unix socket file.
-    pub fn shutdown(self) {
-        self.accept_task.abort();
-        let _ = fs::remove_file(&self.socket_path);
-    }
-}
-
-impl Drop for OcapSocketServer {
-    fn drop(&mut self) {
-        self.accept_task.abort();
-        let _ = fs::remove_file(&self.socket_path);
-    }
-}
-
-/// Connects a real `rmcp` client over a Unix Domain Socket to an `OcapSocketServer`.
-pub async fn connect_ocap_client(
-    socket_path: &Path,
+/// Connects an in-process `rmcp` client to any `ServerHandler` over `tokio::io::duplex` (zero sockets).
+pub async fn connect_ocap_duplex_client<H>(
+    handler: H,
     client_name: &str,
-) -> OrcaResult<RunningService<RoleClient, ClientConfig>> {
-    let stream = UnixStream::connect(socket_path).await.map_err(|e| {
-        OrcaError::Io(format!(
-            "failed to connect to OCap Unix socket {}: {e}",
-            socket_path.display()
-        ))
-    })?;
+) -> OrcaResult<RunningService<RoleClient, ClientConfig>>
+where
+    H: ServerHandler + Send + 'static,
+{
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        if let Ok(running) = handler.serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
     let client_cfg = ClientConfig::new(
         ClientCapabilities::default(),
         Implementation::new(client_name, env!("CARGO_PKG_VERSION")),
     );
     client_cfg
-        .serve(stream)
+        .serve(client_io)
         .await
-        .map_err(|e| OrcaError::Internal(format!("MCP handshake failed: {e}")))
+        .map_err(|e| OrcaError::Internal(format!("MCP duplex handshake failed: {e}")))
+}
+
+/// Connects a real `rmcp` client over `(reader, writer)` stdio pipes (e.g. a spawned `orca-kernel serve-mcp` child).
+pub async fn connect_ocap_stdio_process<R, W>(
+    reader: R,
+    writer: W,
+    client_name: &str,
+) -> OrcaResult<RunningService<RoleClient, ClientConfig>>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let client_cfg = ClientConfig::new(
+        ClientCapabilities::default(),
+        Implementation::new(client_name, env!("CARGO_PKG_VERSION")),
+    );
+    client_cfg
+        .serve((reader, writer))
+        .await
+        .map_err(|e| OrcaError::Internal(format!("MCP stdio process handshake failed: {e}")))
 }
 
 fn parse_tool_name(name: &str) -> Option<ToolName> {
