@@ -12,7 +12,7 @@
   "cli_subcommands": [
     "lens",
     "radar",
-    "mint-receipt",
+    "verify-worktree",
     "record-event",
     "dispatch-spec",
     "slot",

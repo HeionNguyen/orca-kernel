@@ -614,6 +614,8 @@ fn m3_gate_2_exhaustive_six_bot_packs_and_cli_surface_validation() -> OrcaResult
         "record-event",
         "verify-chain",
         "verify-receipt",
+        "verify-worktree",
+        "wave",
         "slot",
         "stage",
         "serve-mcp",

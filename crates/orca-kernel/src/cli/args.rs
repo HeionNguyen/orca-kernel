@@ -12,6 +12,7 @@ use crate::cli::runtime::{BarrierCommands, ScheduleCommands};
 use crate::cli::skills::SkillsCommands;
 use crate::cli::slot::SlotCommands;
 use crate::cli::stage::StageCommands;
+use crate::cli::wave::WaveCommands;
 
 /// `orca-kernel`: Single static durable orchestration, S-Glean, PC-AGC, S-VAA & OCap-ACI binary.
 #[derive(Debug, Parser)]
@@ -282,6 +283,53 @@ pub enum Commands {
         contract: PathBuf,
         #[arg(long)]
         workspace: PathBuf,
+    },
+    /// Unbypassable TCB Airlock: verify an external worktree diff, run sandboxed oracles, and mint TCB receipts.
+    VerifyWorktree {
+        /// Main repository root holding `.orca/policy.toml` and `.orca/state/`.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Target StablyAI Orca Git worktree directory to verify.
+        #[arg(long)]
+        worktree: PathBuf,
+        /// Stage identifier inside `ContractIR`.
+        #[arg(long)]
+        stage: String,
+        /// `ContractIR` JSON file.
+        #[arg(long)]
+        contract: PathBuf,
+        /// Base Git commit SHA the worktree branched from.
+        #[arg(long)]
+        base_sha: String,
+        /// Enable Tier B+ diff-scoped mutation testing inside the isolated TCB CoW slot.
+        #[arg(long, default_value_t = false)]
+        run_mutation: bool,
+        /// Maximum mutants evaluated per touched Rust file when `--run-mutation` is set.
+        #[arg(long, default_value_t = 5)]
+        max_mutants: usize,
+        /// Enforce strict OS kernel confinement (`Seatbelt`/`bwrap`).
+        #[arg(long, default_value_t = false)]
+        strict_kernel: bool,
+        /// Optional ledger `task_id` to atomically settle its `EXACTLY-ONCE` wave barrier.
+        #[arg(long)]
+        task_id: Option<String>,
+        /// Optional output path for the TCB-minted `AssuranceReceipt` JSON.
+        #[arg(long)]
+        receipt_out: Option<PathBuf>,
+        /// Optional output path for the TCB-minted `InTotoLink` JSON.
+        #[arg(long)]
+        link_out: Option<PathBuf>,
+        /// Optional output path to write a narrowed `QuotientFix` contract if rejected.
+        #[arg(long)]
+        quotient_out: Option<PathBuf>,
+        /// Round number for emitted `QuotientFix` contracts (default 2).
+        #[arg(long, default_value_t = 2)]
+        quotient_round: u32,
+    },
+    /// Atomic 3-phase wave integration of TCB-verified disjoint external worktrees (`integrate`).
+    Wave {
+        #[command(subcommand)]
+        action: WaveCommands,
     },
     /// Manage isolated Copy-on-Write (`T-CoW` APFS clonefile / Linux reflink) slots & OS sandbox execution.
     Slot {

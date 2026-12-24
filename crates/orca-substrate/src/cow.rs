@@ -107,6 +107,51 @@ impl SlotManager {
         })
     }
 
+    /// Prepares a clean, empty slot directory while preserving any warm external `CARGO_TARGET_DIR`.
+    pub fn prepare_empty_slot(&self, slot_id: &str) -> OrcaResult<(PathBuf, PathBuf, PathBuf)> {
+        validate_slot_id(slot_id)?;
+        let slot_root = self.slots_base_dir.join(slot_id);
+        let target_dir = self.targets_base_dir.join(slot_id);
+        let tmp_dir = self.tmp_base_dir.join(slot_id);
+        if slot_root.exists() {
+            fs::remove_dir_all(&slot_root)?;
+        }
+        fs::create_dir_all(&slot_root)?;
+        fs::create_dir_all(&target_dir)?;
+        fs::create_dir_all(&tmp_dir)?;
+        Ok((slot_root, target_dir, tmp_dir))
+    }
+
+    /// Captures the base snapshot and persists metadata for a custom-materialized slot (e.g. `git archive <base_sha>`).
+    pub fn finalize_custom_slot(
+        &self,
+        slot_id: &str,
+        slot_root: PathBuf,
+        target_dir: PathBuf,
+        tmp_dir: PathBuf,
+        provision_method: ProvisionMethod,
+        provision_ms: u64,
+    ) -> OrcaResult<SlotHandle> {
+        let base_snapshot = TreeSnapshot::capture(&slot_root)?;
+        let meta = PersistedSlotMeta {
+            slot_id: slot_id.to_string(),
+            provision_method,
+            provision_ms,
+            base_snapshot: base_snapshot.clone(),
+        };
+        let meta_path = self.meta_base_dir.join(format!("{slot_id}.json"));
+        fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?)?;
+        Ok(SlotHandle {
+            slot_id: slot_id.to_string(),
+            slot_root,
+            target_dir,
+            tmp_dir,
+            provision_method,
+            provision_ms,
+            base_snapshot,
+        })
+    }
+
     /// Loads an existing provisioned CoW slot handle along with its persisted `base_snapshot`.
     pub fn load_slot(&self, slot_id: &str) -> OrcaResult<SlotHandle> {
         validate_slot_id(slot_id)?;
@@ -236,13 +281,13 @@ fn clone_dir_recursive(
         }
         let src_path = entry.path();
         let dst_path = dst_dir.join(&name);
-        if ft.is_dir() {
-            if let Ok(rel) = src_path.strip_prefix(src_root) {
-                let rel_str = rel.to_string_lossy().replace('\\', "/");
-                if is_ignored_workspace_rel_path(&rel_str) {
-                    continue;
-                }
+        if let Ok(rel) = src_path.strip_prefix(src_root) {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if is_ignored_workspace_rel_path(&rel_str) {
+                continue;
             }
+        }
+        if ft.is_dir() {
             fs::create_dir_all(&dst_path)?;
             clone_dir_recursive(src_root, &src_path, &dst_path, stats)?;
         } else if ft.is_file() {

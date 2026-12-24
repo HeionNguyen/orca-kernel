@@ -113,10 +113,10 @@ fn walk_hash(root: &Path, current: &Path, out: &mut BTreeMap<String, String>) ->
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
+        if is_ignored_workspace_rel_path(&rel_str) {
+            continue;
+        }
         if file_type.is_dir() {
-            if is_ignored_workspace_rel_path(&rel_str) {
-                continue;
-            }
             walk_hash(root, &path, out)?;
         } else if file_type.is_file() {
             let bytes = fs::read(&path)?;

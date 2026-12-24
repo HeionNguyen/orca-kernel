@@ -18,6 +18,7 @@
     "radar",
     "tier-c",
     "verify-chain",
+    "verify-worktree",
     "stage"
   ]
 }

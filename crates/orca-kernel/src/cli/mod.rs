@@ -15,6 +15,8 @@ pub mod stage;
 pub mod sync_bots;
 pub mod telemetry;
 pub mod verify;
+pub mod verify_worktree;
+pub mod wave;
 
 use std::fs;
 use std::future::Future;
@@ -32,6 +34,7 @@ use runtime::{CalibrateArgs, RecordEventArgs};
 use sync_bots::SyncBotsArgs;
 use telemetry::CliTelemetry;
 use verify::{AuditPlanArgs, AuditReduceArgs, MintReceiptArgs, TierCArgs};
+use verify_worktree::VerifyWorktreeArgs;
 
 pub fn require_ledger(ledger: Option<PathBuf>) -> OrcaResult<PathBuf> {
     ledger.ok_or_else(|| {
@@ -114,6 +117,8 @@ fn command_tag(cmd: &Commands) -> &'static str {
         Commands::RecordEvent { .. } => "record-event",
         Commands::VerifyChain { .. } => "verify-chain",
         Commands::VerifyReceipt { .. } => "verify-receipt",
+        Commands::VerifyWorktree { .. } => "verify-worktree",
+        Commands::Wave { .. } => "wave",
         Commands::Slot { .. } => "slot",
         Commands::Stage { .. } => "stage",
         Commands::ServeMcp { .. } => "serve-mcp",
@@ -352,6 +357,41 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             contract,
             workspace,
         } => verify::handle_verify_receipt(&receipt, &contract, &workspace),
+        Commands::VerifyWorktree {
+            repo,
+            worktree,
+            stage,
+            contract,
+            base_sha,
+            run_mutation,
+            max_mutants,
+            strict_kernel,
+            task_id,
+            receipt_out,
+            link_out,
+            quotient_out,
+            quotient_round,
+        } => verify_worktree::handle_verify_worktree(
+            VerifyWorktreeArgs {
+                repo,
+                worktree,
+                stage,
+                contract,
+                base_sha,
+                run_mutation,
+                max_mutants,
+                strict_kernel,
+                task_id,
+                receipt_out,
+                link_out,
+                quotient_out,
+                quotient_round,
+            },
+            cli.ledger,
+            cli.run_id,
+            cli.policy.as_deref(),
+        ),
+        Commands::Wave { action } => wave::handle_wave(action, cli.run_id, cli.policy.as_deref()),
         Commands::Slot { action } => {
             slot::handle_slot(action, cli.ledger, cli.run_id, cli.policy.as_deref())
         }

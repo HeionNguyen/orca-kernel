@@ -5,6 +5,7 @@ pub mod gc;
 pub mod git_delivery;
 pub mod sandbox;
 pub mod snapshot;
+pub mod worktree;
 
 pub use build_env::{HermeticBuildEnv, find_executable_on_path};
 pub use commit::{
@@ -23,6 +24,11 @@ pub use sandbox::{
     generate_macos_sbpl_profile, run_sandboxed_command,
 };
 pub use snapshot::{TreeDiff, TreeSnapshot};
+pub use worktree::{
+    ExternalWorktreeDiff, apply_external_diff_to_slot, assert_held_out_immutable,
+    checkout_or_create_integration_branch, commit_integrated_wave_git,
+    extract_external_worktree_diff, materialize_base_sha_into_slot,
+};
 
 #[cfg(test)]
 mod tests {

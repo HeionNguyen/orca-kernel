@@ -1,4 +1,5 @@
 pub mod admission;
+pub mod airlock;
 pub mod formal;
 pub mod oracles;
 pub mod planner;
@@ -11,6 +12,7 @@ pub mod sharder;
 pub use admission::{
     mint_assurance_receipt, mint_in_toto_link, verify_assurance_receipt, verify_in_toto_chain,
 };
+pub use airlock::{AirlockVerifyReport, AirlockVerifyRequest, verify_external_worktree};
 pub use formal::{
     FormalTargetSpec, FormalToolKind, FormalVerificationReport, FormalVerificationStatus,
     generate_kani_harness_template, run_selective_tier_c,

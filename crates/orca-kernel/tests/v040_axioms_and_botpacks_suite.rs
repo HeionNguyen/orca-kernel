@@ -44,6 +44,8 @@ fn live_cli_set() -> BTreeSet<String> {
         "record-event",
         "verify-chain",
         "verify-receipt",
+        "verify-worktree",
+        "wave",
         "slot",
         "stage",
         "serve-mcp",
