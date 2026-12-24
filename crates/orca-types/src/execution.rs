@@ -255,3 +255,76 @@ pub struct WaveDispatchBundle {
     pub rationale: String,
     pub pods: Vec<PodDispatchSpec>,
 }
+
+/// Lifecycle state of an external runtime worker dispatch bound to a stage attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalDispatchStatus {
+    Bound,
+    Running,
+    Verifying,
+    Admitted,
+    Rejected,
+    Released,
+}
+
+impl ExternalDispatchStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Bound => "bound",
+            Self::Running => "running",
+            Self::Verifying => "verifying",
+            Self::Admitted => "admitted",
+            Self::Rejected => "rejected",
+            Self::Released => "released",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> crate::OrcaResult<Self> {
+        match raw {
+            "bound" => Ok(Self::Bound),
+            "running" => Ok(Self::Running),
+            "verifying" => Ok(Self::Verifying),
+            "admitted" => Ok(Self::Admitted),
+            "rejected" => Ok(Self::Rejected),
+            "released" => Ok(Self::Released),
+            other => Err(crate::OrcaError::Validation(format!(
+                "unknown external dispatch status '{other}'"
+            ))),
+        }
+    }
+
+    /// Returns `true` when the external dispatch holds an active lease/worktree requiring recovery tracking.
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Bound | Self::Running | Self::Verifying)
+    }
+}
+
+/// Durable ledger record mapping `(run_id, stage_id, attempt)` to an external execution runtime
+/// dispatch (e.g. StablyAI Orca orchestration task/dispatch + Bot Item `#n` + Git worktree).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExternalDispatchRecord {
+    pub dispatch_key: String,
+    pub run_id: String,
+    pub stage_id: String,
+    pub attempt: u32,
+    pub runtime_kind: String,
+    pub external_run_id: Option<String>,
+    pub external_task_id: Option<String>,
+    pub external_dispatch: Option<String>,
+    pub bot_item_number: Option<u64>,
+    pub owner_bot_role: String,
+    pub worktree_path: String,
+    pub base_sha: String,
+    pub status: ExternalDispatchStatus,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl ExternalDispatchRecord {
+    /// Computes canonical primary key `"{run_id}:{stage_id}:{attempt}"`.
+    pub fn make_key(run_id: &str, stage_id: &str, attempt: u32) -> String {
+        format!("{run_id}:{stage_id}:{attempt}")
+    }
+}
+

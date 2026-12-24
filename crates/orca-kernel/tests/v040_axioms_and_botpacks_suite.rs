@@ -48,6 +48,8 @@ fn live_cli_set() -> BTreeSet<String> {
         "wave",
         "slot",
         "stage",
+        "adapter",
+        "doctor",
         "serve-mcp",
         "schedule",
         "barrier",

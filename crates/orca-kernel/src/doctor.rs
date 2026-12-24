@@ -1,0 +1,604 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use orca_types::{
+    DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, OrcaResult, WorkspacePolicy,
+};
+use orca_verify::check_policy_drift;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::adapter::{ExecutionRuntimeAdapter, OrcaCliAdapter};
+use crate::botpacks::{parse_role_marker_from_soul, validate_bot_packs};
+use crate::skills::{WORKER_UNIVERSAL_STUB_MD, default_worker_skill_dir};
+use crate::sync_bots::{
+    KERNEL_BOT_SKILL_DIR_PREFIX, default_kernel_packs_dir, default_orca_bots_dir,
+    discover_orca_bot_homes,
+};
+
+/// Severity status of a single `orca-kernel doctor` diagnostic check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DoctorCheckStatus {
+    Pass,
+    Warn,
+    Fail,
+    Skip,
+}
+
+/// Result of one diagnostic check executed by `orca-kernel doctor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DoctorCheckResult {
+    pub id: String,
+    pub title: String,
+    pub status: DoctorCheckStatus,
+    pub detail: String,
+    pub remediation: Option<String>,
+}
+
+/// Complete diagnostic report emitted by `orca-kernel doctor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DoctorReport {
+    pub kernel_version: String,
+    pub overall_ok: bool,
+    pub pass_count: usize,
+    pub warn_count: usize,
+    pub fail_count: usize,
+    pub skip_count: usize,
+    pub checks: Vec<DoctorCheckResult>,
+}
+
+/// Configuration inputs for running `run_doctor`.
+#[derive(Debug, Clone)]
+pub struct DoctorOptions {
+    pub kernel_home: PathBuf,
+    pub orca_bots_dir: PathBuf,
+    pub worker_skill_dir: PathBuf,
+    pub repo_root: Option<PathBuf>,
+    pub orca_bin: Option<PathBuf>,
+    pub orca_timeout_secs: u64,
+    pub live_cli_subcommands: BTreeSet<String>,
+}
+
+impl DoctorOptions {
+    pub fn from_defaults(
+        repo_root: Option<PathBuf>,
+        orca_bin: Option<PathBuf>,
+        orca_timeout_secs: u64,
+        live_cli_subcommands: BTreeSet<String>,
+    ) -> OrcaResult<Self> {
+        let packs_dir = default_kernel_packs_dir()?;
+        let kernel_home = packs_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(".orca/kernel"));
+        Ok(Self {
+            kernel_home,
+            orca_bots_dir: default_orca_bots_dir()?,
+            worker_skill_dir: default_worker_skill_dir()?,
+            repo_root,
+            orca_bin,
+            orca_timeout_secs,
+            live_cli_subcommands,
+        })
+    }
+}
+
+/// Executes all 6 runtime integration diagnostics for `orca-kernel` + StablyAI Orca.
+pub fn run_doctor(opts: &DoctorOptions) -> OrcaResult<DoctorReport> {
+    let adapter = OrcaCliAdapter::new(opts.orca_bin.clone(), opts.orca_timeout_secs);
+    run_doctor_with_adapter(opts, &adapter)
+}
+
+/// Executes all 6 runtime integration diagnostics using an injected `ExecutionRuntimeAdapter`.
+pub fn run_doctor_with_adapter(
+    opts: &DoctorOptions,
+    adapter: &dyn ExecutionRuntimeAdapter,
+) -> OrcaResult<DoctorReport> {
+    let mut checks = Vec::with_capacity(6);
+
+    // Check 1: ~/.orca/kernel/bin/orca-kernel & ~/.orca/kernel/packs/ (5 formal axioms + markers)
+    checks.push(check_kernel_home(&opts.kernel_home, &opts.live_cli_subcommands));
+
+    // Check 2: ~/.agents/skills/orca-kernel-worker/SKILL.md stub present & matches binary
+    checks.push(check_worker_skill_stub(&opts.worker_skill_dir));
+
+    // Check 3: StablyAI Orca CLI availability (`orca status --json`)
+    let health = adapter.probe_health();
+    let orca_available = match &health {
+        Ok(h) if h.available => {
+            checks.push(DoctorCheckResult {
+                id: "orca_cli".to_string(),
+                title: "StablyAI Orca CLI health".to_string(),
+                status: DoctorCheckStatus::Pass,
+                detail: format!(
+                    "available at {} (version={})",
+                    h.binary_path.as_deref().unwrap_or("orca"),
+                    h.version.as_deref().unwrap_or("unknown")
+                ),
+                remediation: None,
+            });
+            true
+        }
+        Ok(h) => {
+            checks.push(DoctorCheckResult {
+                id: "orca_cli".to_string(),
+                title: "StablyAI Orca CLI health".to_string(),
+                status: DoctorCheckStatus::Fail,
+                detail: h.detail.clone(),
+                remediation: Some(
+                    "Install StablyAI Orca CLI and ensure `orca` is in PATH or ~/.orca/cli/bin/orca"
+                        .to_string(),
+                ),
+            });
+            false
+        }
+        Err(e) => {
+            checks.push(DoctorCheckResult {
+                id: "orca_cli".to_string(),
+                title: "StablyAI Orca CLI health".to_string(),
+                status: DoctorCheckStatus::Fail,
+                detail: e.to_string(),
+                remediation: Some("Verify `orca status --json` succeeds in your shell".to_string()),
+            });
+            false
+        }
+    };
+
+    // Check 4: Single Host MCP Server `orca-kernel` (`stdio`, non-shared, `--auto-discover`)
+    if orca_available {
+        checks.push(check_host_mcp_server(adapter));
+    } else {
+        checks.push(DoctorCheckResult {
+            id: "host_mcp".to_string(),
+            title: "Host MCP server (orca-kernel)".to_string(),
+            status: DoctorCheckStatus::Skip,
+            detail: "skipped because StablyAI Orca CLI is unavailable".to_string(),
+            remediation: Some("Fix `orca_cli` first, then re-run `orca-kernel doctor`".to_string()),
+        });
+    }
+
+    // Check 5: 6 Control Bots in ~/.orca/bots/*/bot.json synced with SOUL.md marker & skills/orca-kernel-<role>/
+    checks.push(check_control_bots_sync(
+        &opts.kernel_home.join("packs"),
+        &opts.orca_bots_dir,
+    ));
+
+    // Check 6: Repo `.orca/policy.toml`, `.orca/policy.lock` drift, and `.gitignore` hygiene
+    checks.push(check_repo_hygiene(opts.repo_root.as_deref()));
+
+    let pass_count = checks
+        .iter()
+        .filter(|c| c.status == DoctorCheckStatus::Pass)
+        .count();
+    let warn_count = checks
+        .iter()
+        .filter(|c| c.status == DoctorCheckStatus::Warn)
+        .count();
+    let fail_count = checks
+        .iter()
+        .filter(|c| c.status == DoctorCheckStatus::Fail)
+        .count();
+    let skip_count = checks
+        .iter()
+        .filter(|c| c.status == DoctorCheckStatus::Skip)
+        .count();
+
+    Ok(DoctorReport {
+        kernel_version: env!("CARGO_PKG_VERSION").to_string(),
+        overall_ok: fail_count == 0,
+        pass_count,
+        warn_count,
+        fail_count,
+        skip_count,
+        checks,
+    })
+}
+
+/// Renders a concise human-readable diagnostic table for `--format text`.
+pub fn render_doctor_text(report: &DoctorReport) -> String {
+    let mut out = format!(
+        "orca-kernel doctor (v{}): {} pass, {} warn, {} fail, {} skip\n",
+        report.kernel_version,
+        report.pass_count,
+        report.warn_count,
+        report.fail_count,
+        report.skip_count
+    );
+    for c in &report.checks {
+        let badge = match c.status {
+            DoctorCheckStatus::Pass => "PASS",
+            DoctorCheckStatus::Warn => "WARN",
+            DoctorCheckStatus::Fail => "FAIL",
+            DoctorCheckStatus::Skip => "SKIP",
+        };
+        out.push_str(&format!("[{badge}] {} ({}): {}\n", c.title, c.id, c.detail));
+        if let Some(rem) = &c.remediation {
+            out.push_str(&format!("       -> {rem}\n"));
+        }
+    }
+    out
+}
+
+fn check_kernel_home(kernel_home: &Path, live_cmds: &BTreeSet<String>) -> DoctorCheckResult {
+    let bin_path = kernel_home.join("bin/orca-kernel");
+    let packs_dir = kernel_home.join("packs");
+
+    let mut problems = Vec::new();
+    if !bin_path.is_file() {
+        problems.push(format!("missing binary {}", bin_path.display()));
+    }
+    if !packs_dir.is_dir() {
+        problems.push(format!("missing packs directory {}", packs_dir.display()));
+    } else {
+        let policy = WorkspacePolicy::neutral_default();
+        match validate_bot_packs(&packs_dir, live_cmds, &policy.pack_axioms) {
+            Ok(rep) => {
+                if rep.total_packs < 6 {
+                    problems.push(format!(
+                        "expected 6 control packs in {}, found {}",
+                        packs_dir.display(),
+                        rep.total_packs
+                    ));
+                }
+            }
+            Err(e) => problems.push(format!("pack axiom validation failed: {e}")),
+        }
+    }
+
+    if problems.is_empty() {
+        DoctorCheckResult {
+            id: "kernel_home".to_string(),
+            title: "Kernel namespace (~/.orca/kernel)".to_string(),
+            status: DoctorCheckStatus::Pass,
+            detail: format!(
+                "binary and 6 axiom-verified packs installed at {}",
+                kernel_home.display()
+            ),
+            remediation: None,
+        }
+    } else {
+        DoctorCheckResult {
+            id: "kernel_home".to_string(),
+            title: "Kernel namespace (~/.orca/kernel)".to_string(),
+            status: DoctorCheckStatus::Fail,
+            detail: problems.join("; "),
+            remediation: Some("Run `./scripts/install-orca-kernel.sh`".to_string()),
+        }
+    }
+}
+
+fn check_worker_skill_stub(worker_skill_dir: &Path) -> DoctorCheckResult {
+    let skill_file = worker_skill_dir.join("SKILL.md");
+    match fs::read_to_string(&skill_file) {
+        Ok(content) if content == WORKER_UNIVERSAL_STUB_MD => DoctorCheckResult {
+            id: "worker_skill".to_string(),
+            title: "Universal worker skill stub".to_string(),
+            status: DoctorCheckStatus::Pass,
+            detail: format!("exact hybrid stub installed at {}", skill_file.display()),
+            remediation: None,
+        },
+        Ok(_) => DoctorCheckResult {
+            id: "worker_skill".to_string(),
+            title: "Universal worker skill stub".to_string(),
+            status: DoctorCheckStatus::Warn,
+            detail: format!(
+                "{} exists but differs from current binary stub",
+                skill_file.display()
+            ),
+            remediation: Some(
+                "Run `orca-kernel sync-bots` or `./scripts/install-orca-kernel.sh` to refresh"
+                    .to_string(),
+            ),
+        },
+        Err(_) => DoctorCheckResult {
+            id: "worker_skill".to_string(),
+            title: "Universal worker skill stub".to_string(),
+            status: DoctorCheckStatus::Fail,
+            detail: format!("missing {}", skill_file.display()),
+            remediation: Some(
+                "Run `orca-kernel sync-bots` or `./scripts/install-orca-kernel.sh`".to_string(),
+            ),
+        },
+    }
+}
+
+fn check_host_mcp_server(adapter: &dyn ExecutionRuntimeAdapter) -> DoctorCheckResult {
+    match adapter.list_host_mcp_servers() {
+        Ok(servers) => {
+            let matching = servers.iter().find(|s| {
+                s.name.eq_ignore_ascii_case("orca-kernel")
+                    || s.command
+                        .as_deref()
+                        .is_some_and(|c| c.ends_with("orca-kernel"))
+            });
+            let Some(srv) = matching else {
+                return DoctorCheckResult {
+                    id: "host_mcp".to_string(),
+                    title: "Host MCP server (orca-kernel)".to_string(),
+                    status: DoctorCheckStatus::Fail,
+                    detail: "no `orca-kernel` Host MCP server registered in StablyAI Orca"
+                        .to_string(),
+                    remediation: Some(
+                        "Add 1 Host MCP server in Orca UI: command=~/.orca/kernel/bin/orca-kernel args=[\"serve-mcp\",\"--auto-discover\"] (sharedProcess=false)"
+                            .to_string(),
+                    ),
+                };
+            };
+
+            let mut warnings = Vec::new();
+            let has_serve_mcp = srv.args.iter().any(|a| a == "serve-mcp");
+            let has_auto_discover = srv.args.iter().any(|a| a == "--auto-discover");
+            if !has_serve_mcp || !has_auto_discover {
+                return DoctorCheckResult {
+                    id: "host_mcp".to_string(),
+                    title: "Host MCP server (orca-kernel)".to_string(),
+                    status: DoctorCheckStatus::Fail,
+                    detail: format!(
+                        "server '{}' args {:?} missing `serve-mcp --auto-discover`",
+                        srv.name, srv.args
+                    ),
+                    remediation: Some(
+                        "Configure args as `serve-mcp --auto-discover` in StablyAI Orca MCP settings"
+                            .to_string(),
+                    ),
+                };
+            }
+            if srv.shared_process == Some(true) {
+                warnings.push(
+                    "sharedProcess=true breaks per-worktree cwd auto-discovery (must be false)"
+                        .to_string(),
+                );
+            }
+            if srv.enabled == Some(false) {
+                warnings.push("MCP server is currently disabled".to_string());
+            }
+            if srv.enabled_for_new_workspaces == Some(false) {
+                warnings.push(
+                    "enabledForNewWorkspaces=false (new worktrees will not inherit orca-kernel MCP)"
+                        .to_string(),
+                );
+            }
+
+            if warnings.is_empty() {
+                DoctorCheckResult {
+                    id: "host_mcp".to_string(),
+                    title: "Host MCP server (orca-kernel)".to_string(),
+                    status: DoctorCheckStatus::Pass,
+                    detail: format!(
+                        "registered '{}' with `serve-mcp --auto-discover` (non-shared)",
+                        srv.name
+                    ),
+                    remediation: None,
+                }
+            } else {
+                DoctorCheckResult {
+                    id: "host_mcp".to_string(),
+                    title: "Host MCP server (orca-kernel)".to_string(),
+                    status: DoctorCheckStatus::Warn,
+                    detail: warnings.join("; "),
+                    remediation: Some(
+                        "Set sharedProcess=false and enable for new workspaces in StablyAI Orca MCP settings"
+                            .to_string(),
+                    ),
+                }
+            }
+        }
+        Err(e) => DoctorCheckResult {
+            id: "host_mcp".to_string(),
+            title: "Host MCP server (orca-kernel)".to_string(),
+            status: DoctorCheckStatus::Fail,
+            detail: e.to_string(),
+            remediation: Some("Verify `orca mcp list --json` works".to_string()),
+        },
+    }
+}
+
+fn check_control_bots_sync(packs_dir: &Path, orca_bots_dir: &Path) -> DoctorCheckResult {
+    let expected_roles = ["lead", "core", "backend", "frontend", "audit", "ops"];
+    let discovered = match discover_orca_bot_homes(orca_bots_dir) {
+        Ok(v) => v,
+        Err(e) => {
+            return DoctorCheckResult {
+                id: "control_bots".to_string(),
+                title: "6 Control Bots sync (~/.orca/bots)".to_string(),
+                status: DoctorCheckStatus::Fail,
+                detail: format!("failed scanning {}: {e}", orca_bots_dir.display()),
+                remediation: Some("Create 6 Control Bots in StablyAI Orca UI, then run `orca-kernel sync-bots`".to_string()),
+            };
+        }
+    };
+
+    let mut role_to_bot: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for bot in &discovered {
+        let soul_path = bot.folder_path.join("SOUL.md");
+        if let Ok(soul) = fs::read_to_string(&soul_path)
+            && let Some(role) = parse_role_marker_from_soul(&soul)
+        {
+            role_to_bot.insert(role, bot.folder_path.clone());
+        }
+    }
+
+    let mut missing_or_stale = Vec::new();
+    for role in expected_roles {
+        let Some(bot_dir) = role_to_bot.get(role) else {
+            missing_or_stale.push(format!("missing synced bot for role '{role}'"));
+            continue;
+        };
+        let skill_file = bot_dir
+            .join("skills")
+            .join(format!("{KERNEL_BOT_SKILL_DIR_PREFIX}{role}"))
+            .join("SKILL.md");
+        if !skill_file.is_file() {
+            missing_or_stale.push(format!(
+                "role '{role}' missing {}",
+                skill_file.display()
+            ));
+        }
+        let pack_soul = packs_dir.join(role).join("SOUL.md");
+        if let (Ok(src), Ok(dst)) = (
+            fs::read_to_string(&pack_soul),
+            fs::read_to_string(bot_dir.join("SOUL.md")),
+        ) && !dst.contains(src.trim())
+        {
+            missing_or_stale.push(format!(
+                "role '{role}' SOUL.md is out of sync with {}",
+                pack_soul.display()
+            ));
+        }
+    }
+
+    if missing_or_stale.is_empty() {
+        DoctorCheckResult {
+            id: "control_bots".to_string(),
+            title: "6 Control Bots sync (~/.orca/bots)".to_string(),
+            status: DoctorCheckStatus::Pass,
+            detail: format!(
+                "all 6 Control Bots synced with role markers & kernel skills under {}",
+                orca_bots_dir.display()
+            ),
+            remediation: None,
+        }
+    } else {
+        DoctorCheckResult {
+            id: "control_bots".to_string(),
+            title: "6 Control Bots sync (~/.orca/bots)".to_string(),
+            status: DoctorCheckStatus::Fail,
+            detail: missing_or_stale.join("; "),
+            remediation: Some(
+                "Create all 6 Control Bots in StablyAI Orca UI, then run `orca-kernel sync-bots`"
+                    .to_string(),
+            ),
+        }
+    }
+}
+
+fn check_repo_hygiene(repo_opt: Option<&Path>) -> DoctorCheckResult {
+    let Some(repo) = repo_opt else {
+        return DoctorCheckResult {
+            id: "repo_hygiene".to_string(),
+            title: "Repository policy & .gitignore hygiene".to_string(),
+            status: DoctorCheckStatus::Skip,
+            detail: "no --repo specified".to_string(),
+            remediation: None,
+        };
+    };
+
+    let policy_path = repo.join(DEFAULT_REPO_POLICY_TOML);
+    let lock_path = repo.join(DEFAULT_REPO_POLICY_LOCK);
+    let git_entry = repo.join(".git");
+    if !git_entry.exists() && !policy_path.is_file() {
+        return DoctorCheckResult {
+            id: "repo_hygiene".to_string(),
+            title: "Repository policy & .gitignore hygiene".to_string(),
+            status: DoctorCheckStatus::Skip,
+            detail: format!("{} is not a git repo or policy workspace", repo.display()),
+            remediation: None,
+        };
+    }
+
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    if !policy_path.is_file() {
+        warnings.push(format!("missing {}", DEFAULT_REPO_POLICY_TOML));
+    } else if !lock_path.is_file() {
+        warnings.push(format!("missing {} (policy drift lock not initialized)", DEFAULT_REPO_POLICY_LOCK));
+    } else {
+        match check_policy_drift(repo, &policy_path, &lock_path) {
+            Ok(drift) if !drift.fresh => {
+                errors.push(format!(
+                    "policy drift detected ({} finding(s)) against {}",
+                    drift.findings.len(),
+                    DEFAULT_REPO_POLICY_LOCK
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => errors.push(format!("policy drift check failed: {e}")),
+        }
+    }
+
+    let gitignore_path = repo.join(".gitignore");
+    match fs::read_to_string(&gitignore_path) {
+        Ok(gi) => {
+            let lines: Vec<&str> = gi
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .collect();
+            let ignores_state = lines.iter().any(|l| {
+                matches!(
+                    *l,
+                    ".orca/state" | ".orca/state/" | "/.orca/state" | "/.orca/state/"
+                )
+            });
+            let ignores_lease = lines.iter().any(|l| {
+                matches!(
+                    *l,
+                    ".orca/stage-lease.json" | "/.orca/stage-lease.json"
+                )
+            });
+            let ignores_all_orca = lines
+                .iter()
+                .any(|l| matches!(*l, ".orca" | ".orca/" | "/.orca" | "/.orca/"));
+            let ignores_policy = lines
+                .iter()
+                .any(|l| matches!(*l, ".orca/policy.toml" | "/.orca/policy.toml"));
+
+            if ignores_all_orca || ignores_policy {
+                errors.push(
+                    ".gitignore ignores `.orca/` or `.orca/policy.toml` (declarative policy MUST stay tracked)"
+                        .to_string(),
+                );
+            }
+            if !ignores_state {
+                warnings.push(".gitignore should ignore `.orca/state/`".to_string());
+            }
+            if !ignores_lease {
+                warnings.push(".gitignore should ignore `.orca/stage-lease.json`".to_string());
+            }
+        }
+        Err(_) => {
+            warnings.push(
+                "missing .gitignore (recommended to ignore `.orca/state/` and `.orca/stage-lease.json`)"
+                    .to_string(),
+            );
+        }
+    }
+
+    if !errors.is_empty() {
+        DoctorCheckResult {
+            id: "repo_hygiene".to_string(),
+            title: "Repository policy & .gitignore hygiene".to_string(),
+            status: DoctorCheckStatus::Fail,
+            detail: errors.join("; "),
+            remediation: Some(
+                "Run `orca-kernel policy lock --repo .` and track `.orca/policy.toml` while ignoring `.orca/state/` + `.orca/stage-lease.json`"
+                    .to_string(),
+            ),
+        }
+    } else if !warnings.is_empty() {
+        DoctorCheckResult {
+            id: "repo_hygiene".to_string(),
+            title: "Repository policy & .gitignore hygiene".to_string(),
+            status: DoctorCheckStatus::Warn,
+            detail: warnings.join("; "),
+            remediation: Some(
+                "Add `.orca/state/` and `.orca/stage-lease.json` to `.gitignore`, and lock `.orca/policy.toml` via `orca-kernel policy lock`"
+                    .to_string(),
+            ),
+        }
+    } else {
+        DoctorCheckResult {
+            id: "repo_hygiene".to_string(),
+            title: "Repository policy & .gitignore hygiene".to_string(),
+            status: DoctorCheckStatus::Pass,
+            detail: format!(
+                "{} matches {} and .gitignore hygiene verified",
+                DEFAULT_REPO_POLICY_TOML, DEFAULT_REPO_POLICY_LOCK
+            ),
+            remediation: None,
+        }
+    }
+}

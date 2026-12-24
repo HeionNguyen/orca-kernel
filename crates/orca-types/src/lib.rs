@@ -34,9 +34,10 @@ pub use contract::{
 pub use error::{OrcaError, OrcaResult};
 pub use execution::{
     AdaptiveRtoState, BarrierPolicy, BarrierRecord, BarrierStatus, CapacityDomainState,
-    ContractSchedulePlan, EventRecord, ExecutionMode, FaultClass, FeedbackSignal, HumanGateRecord,
-    HumanGateStatus, PodCommandTemplates, PodDispatchSpec, SchedulerDomainSnapshot,
-    SettlementOutcome, TaskRecord, TaskStatus, WaveDispatchBundle, WaveScheduleEntry,
+    ContractSchedulePlan, EventRecord, ExecutionMode, ExternalDispatchRecord,
+    ExternalDispatchStatus, FaultClass, FeedbackSignal, HumanGateRecord, HumanGateStatus,
+    PodCommandTemplates, PodDispatchSpec, SchedulerDomainSnapshot, SettlementOutcome, TaskRecord,
+    TaskStatus, WaveDispatchBundle, WaveScheduleEntry,
 };
 pub use hash::{
     constant_time_eq, hex_encode, hmac_sha256_hex, normalize_rel_path, now_epoch_ms,

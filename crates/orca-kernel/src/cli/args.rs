@@ -2,8 +2,10 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use clap::{CommandFactory, Parser, Subcommand};
+use orca_kernel::adapter::DEFAULT_ORCA_CLI_TIMEOUT_SECS;
 use orca_types::{DEFAULT_FACTS_DB_PATH, DEFAULT_SCHEDULER_DOMAIN, DEFAULT_STATE_DIR};
 
+use crate::cli::adapter::AdapterCommands;
 use crate::cli::deliver::DeliverCommands;
 use crate::cli::goal::GoalCommands;
 use crate::cli::policy::PolicyCommands;
@@ -450,6 +452,38 @@ pub enum Commands {
         /// Validate bot discovery & print the exact sync plan without writing any files.
         #[arg(long, default_value_t = false)]
         dry_run: bool,
+    },
+    /// Isolated external execution runtime adapters (e.g. `orca-kernel adapter orca ...`).
+    Adapter {
+        #[command(subcommand)]
+        action: AdapterCommands,
+    },
+    /// Run 6-point runtime integration diagnostics (`~/.orca/kernel`, worker skill, Orca CLI, Host MCP, 6 Control Bots, repo hygiene).
+    Doctor {
+        /// Optional override for `~/.orca/kernel` home directory.
+        #[arg(long)]
+        kernel_home: Option<PathBuf>,
+        /// Optional override for `~/.orca/bots` directory.
+        #[arg(long)]
+        orca_bots_dir: Option<PathBuf>,
+        /// Optional override for `~/.agents/skills/orca-kernel-worker` directory.
+        #[arg(long)]
+        worker_skill_dir: Option<PathBuf>,
+        /// Optional repository root to validate `.orca/policy.toml`, `.orca/policy.lock`, and `.gitignore`.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Optional explicit path to the `orca` CLI binary.
+        #[arg(long)]
+        orca_bin: Option<PathBuf>,
+        /// Hard timeout in seconds for each `orca` CLI probe.
+        #[arg(long, default_value_t = DEFAULT_ORCA_CLI_TIMEOUT_SECS)]
+        timeout_secs: u64,
+        /// Output format: `json` (default) or `text`.
+        #[arg(long, default_value = "json")]
+        format: String,
+        /// Treat warnings as failures (non-zero exit code).
+        #[arg(long, default_value_t = false)]
+        strict: bool,
     },
     /// Verify the append-only SHA-256 event hash chain in `kernel.sqlite`.
     VerifyLedger,

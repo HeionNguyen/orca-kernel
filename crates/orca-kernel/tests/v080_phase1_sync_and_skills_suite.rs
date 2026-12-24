@@ -295,6 +295,8 @@ fn phase1_skills_cli_and_soul_role_marker_validation() -> OrcaResult<()> {
         "validate-packs",
         "skills",
         "sync-bots",
+        "adapter",
+        "doctor",
         "slot",
         "schedule",
         "calibrate",

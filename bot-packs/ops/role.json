@@ -24,6 +24,8 @@
     "validate-packs",
     "skills",
     "sync-bots",
+    "adapter",
+    "doctor",
     "slot",
     "schedule",
     "calibrate",

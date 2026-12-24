@@ -1,4 +1,6 @@
+pub mod adapter;
 pub mod botpacks;
+pub mod doctor;
 pub mod guards;
 pub mod mcp;
 pub mod mcp_autodiscover;
@@ -7,10 +9,19 @@ pub mod skills;
 pub mod stage_lease;
 pub mod sync_bots;
 
+pub use adapter::{
+    DEFAULT_ORCA_CLI_TIMEOUT_SECS, ExecutionRuntimeAdapter, ExternalBotInfo, ExternalMcpInfo,
+    HumanGateCardReceipt, HumanGateCardRequest, OrcaCliAdapter, RuntimeHealthReport,
+    resolve_orca_binary,
+};
 pub use botpacks::{
     AxiomVerificationSummary, BotPackManifest, BotPackSummary, BotPackValidationReport,
     DEFAULT_SKILL_ADVISORY_LINES, DEFAULT_SOUL_ADVISORY_LINES, SOUL_ROLE_MARKER_PREFIX,
     SOUL_ROLE_MARKER_SUFFIX, format_role_marker, parse_role_marker_from_soul, validate_bot_packs,
+};
+pub use doctor::{
+    DoctorCheckResult, DoctorCheckStatus, DoctorOptions, DoctorReport, render_doctor_text,
+    run_doctor, run_doctor_with_adapter,
 };
 pub use guards::{
     ContextualGuard, HumanGateGuard, QualitativeGuard, QuantitativeGuard, QuantitativeUsage,

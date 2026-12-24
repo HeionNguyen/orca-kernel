@@ -1,4 +1,5 @@
 mod delivery;
+mod dispatches;
 mod events;
 mod gates;
 mod leases;
@@ -11,7 +12,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use orca_types::{BarrierPolicy, FaultClass, OrcaError, OrcaResult, TaskStatus, now_epoch_ms};
+use orca_types::{
+    BarrierPolicy, ExternalDispatchRecord, FaultClass, OrcaError, OrcaResult, TaskStatus,
+    now_epoch_ms,
+};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +31,7 @@ pub struct RecoveryReport {
     pub fired_barriers: u64,
     pub event_count: u64,
     pub hash_chain_valid: bool,
+    pub active_external_dispatches: Vec<ExternalDispatchRecord>,
     pub recovery_ms: u64,
 }
 
@@ -251,6 +256,7 @@ impl KernelEngine {
         drop(conn);
 
         let hash_chain_valid = self.verify_event_hash_chain()?;
+        let active_external_dispatches = self.list_active_external_dispatches()?;
         let recovery_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         Ok(RecoveryReport {
@@ -259,6 +265,7 @@ impl KernelEngine {
             fired_barriers: u64::try_from(fired_barriers).unwrap_or(0),
             event_count: u64::try_from(event_count).unwrap_or(0),
             hash_chain_valid,
+            active_external_dispatches,
             recovery_ms,
         })
     }

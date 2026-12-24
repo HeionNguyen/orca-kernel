@@ -1,6 +1,8 @@
+pub mod adapter;
 pub mod args;
 pub mod contract;
 pub mod deliver;
+pub mod doctor;
 pub mod gc;
 pub mod goal;
 pub mod intel;
@@ -130,6 +132,8 @@ fn command_tag(cmd: &Commands) -> &'static str {
         Commands::ValidatePacks { .. } => "validate-packs",
         Commands::Skills { .. } => "skills",
         Commands::SyncBots { .. } => "sync-bots",
+        Commands::Adapter { .. } => "adapter",
+        Commands::Doctor { .. } => "doctor",
         Commands::VerifyLedger => "verify-ledger",
         Commands::Recover => "recover",
         Commands::Scorecard { .. } => "scorecard",
@@ -146,6 +150,8 @@ fn should_auto_record(cmd: &Commands) -> bool {
             | Commands::Gc { .. }
             | Commands::Skills { .. }
             | Commands::SyncBots { .. }
+            | Commands::Adapter { .. }
+            | Commands::Doctor { .. }
             | Commands::VerifyLedger
             | Commands::Recover
             | Commands::Scorecard { .. }
@@ -499,6 +505,26 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             skip_worker_skill,
             dry_run,
         }),
+        Commands::Adapter { action } => adapter::handle_adapter(action, cli.ledger, cli.run_id),
+        Commands::Doctor {
+            kernel_home,
+            orca_bots_dir,
+            worker_skill_dir,
+            repo,
+            orca_bin,
+            timeout_secs,
+            format,
+            strict,
+        } => doctor::handle_doctor(
+            kernel_home,
+            orca_bots_dir,
+            worker_skill_dir,
+            repo,
+            orca_bin,
+            timeout_secs,
+            format,
+            strict,
+        ),
         Commands::VerifyLedger => runtime::handle_verify_ledger(cli.ledger),
         Commands::Recover => runtime::handle_recover(cli.ledger),
         Commands::Scorecard { format } => {

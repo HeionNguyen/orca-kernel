@@ -156,10 +156,29 @@ CREATE TABLE IF NOT EXISTS goal_milestones (
     PRIMARY KEY(goal_id, milestone_index)
 );
 
+CREATE TABLE IF NOT EXISTS external_dispatches (
+    dispatch_key      TEXT PRIMARY KEY,
+    run_id            TEXT NOT NULL REFERENCES runs(run_id),
+    stage_id          TEXT NOT NULL,
+    attempt           INTEGER NOT NULL,
+    runtime_kind      TEXT NOT NULL,
+    external_run_id   TEXT,
+    external_task_id  TEXT,
+    external_dispatch TEXT,
+    bot_item_number   INTEGER,
+    owner_bot_role    TEXT NOT NULL,
+    worktree_path     TEXT NOT NULL,
+    base_sha          TEXT NOT NULL,
+    status            TEXT NOT NULL,
+    created_at_ms     INTEGER NOT NULL,
+    updated_at_ms     INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_ready ON tasks(status, domain, priority DESC, next_eligible_at_ms ASC);
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_barriers_run ON barriers(run_id, wave_index);
 CREATE INDEX IF NOT EXISTS idx_slot_leases_status ON slot_leases(status, lease_expires_at_ms);
 CREATE INDEX IF NOT EXISTS idx_delivery_sagas_run ON delivery_sagas(run_id);
 CREATE INDEX IF NOT EXISTS idx_goal_milestones_goal ON goal_milestones(goal_id, milestone_index);
+CREATE INDEX IF NOT EXISTS idx_external_dispatches_run ON external_dispatches(run_id, status);
 "#;

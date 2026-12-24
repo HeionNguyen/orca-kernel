@@ -1,55 +1,72 @@
-# `orca-kernel` (`v0.7.0`) — Rust-First SOTA Agentic Orchestration Kernel
+# `orca-kernel` (`v0.8.0`) — Rust-First Agentic Governance & Verification Kernel
 
-Greenfield Rust 2024 single static binary (`orca-kernel`, zero Python/venv runtime dependencies) implementing all 6 architectural blocks (`D-KPN`, `T-CoW`, `S-Glean`, `PC-AGC`, `S-VAA`, `OCap-ACI`), **Compiler-Grade Rust-First CST & Cargo DAG Verification**, **4-Quadrant Policy Triangulation & Drift Lock**, **Zero-Boilerplate Mealy Run Controller**, **Local-First Git & GitHub Delivery Saga**, **3-Tier Lease-Based Garbage Collector**, and **Orthogonal Bounded Closed-Loop Goal Supervisor**.
+Greenfield Rust 2024 single static binary (`orca-kernel`, zero Python/venv runtime dependencies, zero TypeScript/Electron plugins) implementing all 6 architectural blocks (`D-KPN`, `T-CoW`, `S-Glean`, `PC-AGC`, `S-VAA`, `OCap-ACI`) plus the **`v0.8.0` StablyAI Orca Runtime Integration Layer**.
+
+> **Separation of Concerns:** StablyAI Orca provides the **Bot Group UI, model selection, Ephemeral Workers, and CoW Git Worktrees**; `orca-kernel` provides **OCap capability scoping, Separation-Logic frame verification, TCB Airlock admission, cryptographic `in-toto` receipts, atomic wave integration, and Human-Gated delivery**.
+
+## Quick Setup with StablyAI Orca (3 Steps)
+
+### Step 1 — Install `~/.orca/kernel/` & Universal Worker Skill Stub
+```bash
+./scripts/install-orca-kernel.sh
+```
+Installs:
+- `~/.orca/kernel/bin/orca-kernel` — single static Rust binary
+- `~/.orca/kernel/packs/{lead,core,backend,frontend,audit,ops}/` — 6 governance packs verified against 5 formal CS/OCap axioms
+- `~/.agents/skills/orca-kernel-worker/SKILL.md` — compact universal worker stub (zero touch on `~/.orca/bots/`)
+
+### Step 2 — Register 1 Host MCP Server & Create 6 Control Bots in Orca UI
+1. In **StablyAI Orca Settings → MCP Servers**, register **one** Host MCP Server:
+   - **Name:** `orca-kernel`
+   - **Command:** `~/.orca/kernel/bin/orca-kernel`
+   - **Args:** `["serve-mcp", "--auto-discover"]`
+   - **Shared Process:** `false` *(required so each bot/worktree inherits its own `cwd`)*
+   - **Enable for new workspaces:** `true`
+2. In **StablyAI Orca UI**, create 6 Control Bots in a Bot Group (`lead`, `core`, `backend`, `frontend`, `audit`, `ops`), pick your desired model per bot directly in the Orca UI (100% inherited by the kernel — zero model-routing override), and enable **Host MCP servers**.
+
+### Step 3 — Sync Control Bots & Run 1-Command Diagnostics
+```bash
+~/.orca/kernel/bin/orca-kernel sync-bots
+~/.orca/kernel/bin/orca-kernel doctor --repo . --format text
+```
+- `sync-bots` (Mode S1) reads `~/.orca/bots/*/bot.json` read-only, atomically overwrites `SOUL.md` with role markers (`<!-- orca-kernel:role=<role> -->`), and surgically updates `skills/orca-kernel-<role>/` while **never touching** `bot.json`, `AGENTS.md`, `CLAUDE.md`, `MEMORY.md`, `memory/`, or `.orca/bot-tools.json`.
+- `doctor` verifies all 6 integration invariants: `~/.orca/kernel/` binary & packs, `~/.agents/skills/orca-kernel-worker/SKILL.md`, `orca` CLI health, Host MCP configuration (`--auto-discover`, non-shared), all 6 synced Control Bots, and repository `.orca/policy.toml` / `.orca/policy.lock` / `.gitignore` hygiene.
 
 ## Core Capabilities
-1. **Rust-First Purification, `ra_ap_syntax` CST Radar & Cargo DAG Boundary Verifier:** 100% project-agnostic mechanism parameterized strictly via `.orca/policy.toml` (`schema_version = 2`), lossless `ra_ap_syntax` CST traversal (zero false positives in strings/comments/`#[cfg(test)]`), $O(|E|)$ `Cargo.toml` DAG `cargo_boundaries` enforcement (`forbidden_crates` & `forbidden_tiers`), and clean `.orca/state/` runtime state layout.
-2. **4-Quadrant Policy Triangulation & Continuous Drift Lock (`orca-kernel policy`):** `policy init`, `policy extract-facts` (`cargo metadata`, `[workspace.lints]`, entrypoints, normative docs, git remotes), TCB `policy reconcile` (`Q1 Verified`, `Q2a PlannedGuard`, `Q2b LegacyDebt`, `Q3 UncoveredReality`, `Q4 HardConflict`), and cryptographic `.orca/policy.lock` + `policy check` drift gate.
-3. **3-Plane Elastic Execution & Closed-Loop Telemetry:** Durable AIMD + RFC 6298 RTO + Amdahl `schedule`, `EXACTLY-ONCE` `barrier`, attenuated Plane-3 `dispatch-spec` (`Cap_pod ⊑ Cap_domain`), Shift-Left RFC & Risk-Weighted `audit-plan`, MCP `lens` full parity (`symbol|body|range|callers|skeleton|thin_slice`), and Active SRE `calibrate --apply`.
-4. **Zero-Boilerplate Mealy Driver (`run`), GitHub Delivery Saga (`deliver`) & 3-Tier Lease GC (`gc`):** Durable SQLite `run_fsm` enforcing Shift-Left transitions and emitting next valid commands; Local-First Conventional Commits with Crypto Trailers + PR Verification Dossier + Axiom 3 Human-Gated idempotent `gh` PR upsert + External CI Oracle; 3-tier Lease GC (`safe`, `retention`, `destructive`) preserving warm Cargo caches & audit ledger.
-5. **Orthogonal Bounded Goal Supervisor (`orca-kernel goal`):** Opt-in multi-milestone supervisor strictly decoupled from `[delivery]` merge authority, featuring Lexicographic Lyapunov Progress $V(r)$, Oscillation Signature Hash $H(r)$ Circuit Breaker, Resource Envelope (`max_wall_clock_mins`, `max_token_budget`, `max_rounds_per_milestone`), Stacked Branches across milestones, and Cross-Milestone Context Compaction.
+
+1. **Single Host MCP Server with 3-Context `cwd` Auto-Discovery (`serve-mcp --auto-discover`):**
+   - **WorkerLease:** Discovers `<worktree>/.orca/stage-lease.json` (HMAC-SHA256 signed via `.orca/state/lease.key`) with lazy reload — grants `lens`, `edit_in_frame` (strictly inside `W_i`, rejecting `held_out_prefixes`), `verify`, and `checkpoint`.
+   - **ControlBot:** Discovers `bot.json` + `SOUL.md` role marker — grants read/coordination surface strictly per `role.json` with zero direct source mutations.
+   - **UnboundReadOnly:** Fails closed to read-only `lens` with zero mutation authority.
+2. **TCB Airlock (`verify-worktree`) & Atomic Wave Integrator (`wave integrate`):**
+   - Single-layer Git-native held-out immutability (zero 2-tier vault, zero repo-level `.claude/settings.json` soft guards).
+   - Extracts real worktree diffs against `base_sha`, enforces `touched ⊆ W_i` and `touched ∩ held_out_prefixes = ∅`, checks `policy.lock` drift + `ra_ap_syntax` CST Radar + Cargo DAG boundaries, materializes clean `base_sha` into an ephemeral TCB CoW Slot (`git archive | tar`), executes public + held-out oracles (and optional Tier B+ diff-scoped mutation) inside OS Sandbox (`Seatbelt`/`bwrap`), and mints TCB-only `AssuranceReceipt` + `in-toto` Link.
+   - `wave integrate` cryptographically verifies every stage receipt against the live worktree hash (blocking post-verify TOCTOU), enforces pairwise disjointness `W_i ∩ W_j = ∅`, and commits atomically onto a non-protected branch (`orca/<run_id>`).
+3. **Isolated Execution Runtime Adapter (`adapter orca`) & Durable `external_dispatches`:**
+   - Wraps StablyAI Orca CLI behind `ExecutionRuntimeAdapter` (`OrcaCliAdapter`) with hard subprocess timeouts, strict `serde` parsing, and Native Human Gate review cards (`orca-kernel adapter orca publish-gate` → `orca bot item set <n> --status needs-you --comment-file <dossier>`).
+   - Tracks `(run_id, stage_id, attempt) ↔ (external_dispatch, bot_item_number, worktree_path)` in SQLite `external_dispatches` and surfaces active dispatches during `orca-kernel recover`.
+4. **Rust-First CST Radar, 4-Quadrant Policy Triangulation, Mealy Run Driver, Delivery Saga, 3-Tier Lease GC & Bounded Goal Supervisor:**
+   - Full `policy init|extract-facts|reconcile|lock|check`, `run`, `goal` (Lyapunov + Oscillation Circuit Breaker), `deliver prepare|publish|approve-gate`, `gc --tier safe|retention|destructive`, AIMD + RFC 6298 RTO `schedule`, `EXACTLY-ONCE` `barrier`, and OTel GenAI `scorecard` + `calibrate`.
 
 ## Strictly Acyclic 7-Crate Workspace DAG
 
 | Tier | Crate | Responsibility |
 | :--- | :--- | :--- |
-| **0** | `crates/orca-types` | Validated canonical schemas (`policy/` v2 TOML-only, `workspace.rs` shared `.orca/state` defaults & walkers, `CargoBoundaryRule`, `RustWorkspaceFacts`, `PolicyReconcileReport`, `PolicyLockfile`, `RunFsmRecord`, `DeliverySagaRecord`, `GcReport`, `GoalRunRecord`, `LyapunovVector`, `CapToken`, `ContractIR`, `PushCapsule`, `InTotoLink`, `AuditShard`, `OtelSpan`, `RunScorecard`) |
-| **1** | `crates/orca-substrate` | **Block 2 (`T-CoW`):** Persistent CoW shadow slots (APFS `clonefile(2)` / Linux `FICLONE` / fallback), external `CARGO_TARGET_DIR` + `sccache`, OS sandbox driver (Seatbelt SBPL / `bwrap` / Transactional Airlock + `killpg`), 3-phase wave commit, Local-First Git & Idempotent GitHub Delivery Adapter (`git_delivery`), 3-Tier Lease GC (`gc`) |
-| **1** | `crates/orca-intel` | **Block 3 (`S-Glean`):** Lossless Rust 2024 CST (`ra_ap_syntax`), `cargo metadata` DAG (internal + external deps & targets), deterministic `RustWorkspaceFacts` extractor (`policy_facts`), `StackGraphResolver`, modular `stacked_store/` SQLite Fact Store, Thin Slicer, Salsa Early Cutoff |
-| **1** | `crates/orca-engine` | **Block 1 (`D-KPN`):** Modular `ledger/` SQLite WAL ACID store, SHA-256 hash chain, `EXACTLY-ONCE` barriers, OTP 4-Class fault supervision, AIMD + RFC 6298 RTO + Amdahl scheduler, durable `RunFsm`, `slot_leases`, `delivery_sagas`, `human_gates`, and Bounded `GoalSupervisor` (Lyapunov + Oscillation Circuit Breaker) |
-| **2** | `crates/orca-contract` | **Block 4 (`PC-AGC`):** Separation-Logic Frame Disjointness validator, DAG-to-ContractIR compiler, Quotient Fix Compiler, Token-Budget Push Capsule Projector, Plane-3 Ephemeral Pod `dispatch-spec` compiler |
-| **2** | `crates/orca-verify` | **Block 5 (`S-VAA`):** `ra_ap_syntax` CST Static Radar + Cargo DAG Boundary Verifier, TCB 4-Quadrant Policy Reconciler & Drift Lock, Detached Activity Runner, 4-Tier Oracles, `in-toto` Chain Verifier, modular Risk-Weighted `sharder/` + `audit-plan` + Shift-Left RFC Seam Checker |
-| **3** | `crates/orca-kernel` | **Block 6 (`OCap-ACI`):** Thin 10-line `main.rs` + modular `cli/` (`policy`, `run`, `goal`, `deliver`, `gc`, `schedule`, `barrier`, `slot`, `serve-mcp`, `validate-packs`, etc.), 4 Runtime Guard Classes, full-parity MCP server (`mcp.rs`), OTel GenAI Scorecard & Active SRE `calibrate`, 5-Axiom CS/OCap verifier |
+| **0** | `crates/orca-types` | Canonical validated schemas (`policy/` v2 TOML, `StageLease`, `ExternalDispatchRecord`, `ContractIR`, `CapToken`, `InTotoLink`, `RunScorecard`, `workspace.rs`) |
+| **1** | `crates/orca-substrate` | **Block 2 (`T-CoW`):** CoW shadow slots, `ExternalWorktree` diff & `base_sha` archive materialization, OS Sandbox (`Seatbelt`/`bwrap`), 3-phase wave commit, Git/GitHub Delivery Adapter, 3-Tier Lease GC |
+| **1** | `crates/orca-intel` | **Block 3 (`S-Glean`):** Lossless Rust 2024 CST (`ra_ap_syntax`), `cargo metadata` DAG, `RustWorkspaceFacts`, `StackGraphResolver`, `stacked_store/` SQLite Fact Store, Thin Slicer |
+| **1** | `crates/orca-engine` | **Block 1 (`D-KPN`):** Modular SQLite WAL ACID ledger (`events`, `barriers`, `tasks`, `human_gates`, `run_fsm`, `slot_leases`, `delivery_sagas`, `goal_runs`, `external_dispatches`), SHA-256 hash chain, AIMD + RFC 6298 RTO scheduler, crash recovery, Bounded `GoalSupervisor` |
+| **2** | `crates/orca-contract` | **Block 4 (`PC-AGC`):** Separation-Logic Frame Disjointness validator, DAG-to-ContractIR compiler, Quotient Fix Compiler, Token-Budget Push Capsule Projector, Plane-3 `dispatch-spec` |
+| **2** | `crates/orca-verify` | **Block 5 (`S-VAA`):** `verify_external_worktree` TCB Airlock, `ra_ap_syntax` CST Radar + Cargo DAG Boundary Verifier, 4-Quadrant Policy Reconciler & Drift Lock, Detached Activity Runner, 4-Tier Oracles, `in-toto` Verifier, Risk-Weighted `sharder/` |
+| **3** | `crates/orca-kernel` | **Block 6 (`OCap-ACI`):** Thin `main.rs`, modular `cli/`, single Host `serve-mcp --auto-discover` (`mcp.rs` + `mcp_autodiscover.rs`), `stage_lease.rs`, `sync_bots.rs`, `skills.rs`, `adapter/` (`ExecutionRuntimeAdapter` + `OrcaCliAdapter`), `doctor.rs`, OTel `scorecard` & `calibrate`, 5-Axiom pack verifier |
 
-## Native Orca Agent Bot Packs (`bot-packs/`)
-
-Aligned with the native Orca Agent directory layout (`~/.orca/bots/<role_id>/`), dynamically discovered for any N-bot topology, and 100% project-agnostic:
-
-```text
-bot-packs/<role_id>/
-├── SOUL.md                      # Intent-driven mission, mental model & quality bar (zero deny-lists)
-├── role.json                    # CapabilityArchetype + positive OCap grants + irreversible_effects
-└── skills/<skill_slug>/
-    ├── SKILL.md                 # YAML frontmatter + decision loop & postconditions (policy-driven)
-    └── references/*.md          # Progressive Disclosure runbooks verified by Axiom 5
-```
-
-## Build, Install & Verify (macOS & Linux)
+## Build & Verify (macOS & Linux)
 
 ```bash
 # 1. Zero-panic static lint + full hermetic test suite
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 
-# 2. Install single static binary (~/.orca/bin/orca-kernel) & native bot packs (~/.orca/bots/)
-./scripts/install-orca-kernel.sh
-
-# 3. Scaffold, triangulate, and lock a repo policy + verify 5 formal CS/OCap axioms
-~/.orca/bin/orca-kernel policy init --repo . --preset neutral
-~/.orca/bin/orca-kernel policy extract-facts --repo . --out .orca/state/facts.json
-~/.orca/bin/orca-kernel policy reconcile --repo .
-~/.orca/bin/orca-kernel policy lock --repo .
-~/.orca/bin/orca-kernel policy check --repo .
-~/.orca/bin/orca-kernel validate-packs --dir ~/.orca/bots
-~/.orca/bin/orca-kernel dag --repo .
+# 2. Validate 6 governance packs against all 5 formal CS/OCap axioms
+cargo run --locked --bin orca-kernel -- validate-packs --dir bot-packs
 ```
