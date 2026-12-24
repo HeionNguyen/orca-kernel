@@ -9,6 +9,7 @@ use crate::cli::goal::GoalCommands;
 use crate::cli::policy::PolicyCommands;
 use crate::cli::run::RunCommands;
 use crate::cli::runtime::{BarrierCommands, ScheduleCommands};
+use crate::cli::skills::SkillsCommands;
 use crate::cli::slot::SlotCommands;
 
 /// `orca-kernel`: Single static durable orchestration, S-Glean, PC-AGC, S-VAA & OCap-ACI binary.
@@ -376,6 +377,32 @@ pub enum Commands {
     ValidatePacks {
         #[arg(long, default_value = "bot-packs")]
         dir: PathBuf,
+    },
+    /// Serve version-locked embedded skill guides (`list`, `get`, `install-worker-stub`).
+    Skills {
+        #[command(subcommand)]
+        action: SkillsCommands,
+    },
+    /// Surgically sync `SOUL.md` (Mode S1) and `skills/orca-kernel-<role>/` into UI-created StablyAI Orca bots.
+    SyncBots {
+        /// Source governance packs directory (defaults to `~/.orca/kernel/packs`).
+        #[arg(long)]
+        packs_dir: Option<PathBuf>,
+        /// Target native StablyAI Orca bots directory (defaults to `~/.orca/bots`).
+        #[arg(long)]
+        orca_bots_dir: Option<PathBuf>,
+        /// Explicit `<role>=<bot-name-or-id-or-folder>` mapping overrides (repeatable).
+        #[arg(long = "map")]
+        mappings: Vec<String>,
+        /// Optional override for the Universal Worker Skill stub directory (defaults to `~/.agents/skills/orca-kernel-worker`).
+        #[arg(long)]
+        worker_skill_dir: Option<PathBuf>,
+        /// Skip writing `~/.agents/skills/orca-kernel-worker/SKILL.md`.
+        #[arg(long, default_value_t = false)]
+        skip_worker_skill: bool,
+        /// Validate bot discovery & print the exact sync plan without writing any files.
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
     },
     /// Verify the append-only SHA-256 event hash chain in `kernel.sqlite`.
     VerifyLedger,

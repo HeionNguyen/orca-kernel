@@ -65,7 +65,8 @@ pub use receipt::{
 };
 pub use telemetry::{CalibrationProfile, OtelSpan, RunScorecard, SloStatus};
 pub use workspace::{
-    DEFAULT_FACTS_DB_PATH, DEFAULT_LEDGER_PATH, DEFAULT_RUN_ID, DEFAULT_SCHEDULER_DOMAIN,
+    DEFAULT_FACTS_DB_PATH, DEFAULT_KERNEL_HOME_REL, DEFAULT_LEDGER_PATH, DEFAULT_RUN_ID,
+    DEFAULT_SCHEDULER_DOMAIN, DEFAULT_STAGE_LEASE_KEY_PATH, DEFAULT_STAGE_LEASE_PATH,
     DEFAULT_STATE_DIR, collect_rs_files, detect_secret_marker, is_ignored_workspace_rel_path,
 };
 

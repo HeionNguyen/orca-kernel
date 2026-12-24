@@ -69,8 +69,11 @@ fn write_pack(
     fs::write(dir.join("role.json"), serde_json::to_vec_pretty(&role_json)?)?;
 
     let mut soul = String::new();
-    for i in 0..soul_lines {
+    for i in 0..soul_lines.saturating_sub(1) {
         soul.push_str(&format!("# Soul principle line {i} for {id}\n"));
+    }
+    if soul_lines > 0 {
+        soul.push_str(&format!("<!-- orca-kernel:role={id} -->\n"));
     }
     fs::write(dir.join("SOUL.md"), soul)?;
 

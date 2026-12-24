@@ -52,6 +52,8 @@ fn live_cli_set() -> BTreeSet<String> {
         "audit-plan",
         "calibrate",
         "validate-packs",
+        "skills",
+        "sync-bots",
         "verify-ledger",
         "recover",
         "scorecard",
@@ -96,7 +98,12 @@ fn materialize_pack(root: &Path, spec: &PackFixture<'_>) -> OrcaResult<()> {
         "cli_subcommands": spec.cli_subcommands,
     });
     fs::write(dir.join("role.json"), serde_json::to_vec_pretty(&role)?)?;
-    fs::write(dir.join("SOUL.md"), spec.soul_body)?;
+    let soul_with_marker = if spec.soul_body.contains("<!-- orca-kernel:role=") {
+        spec.soul_body.to_string()
+    } else {
+        format!("{}\n<!-- orca-kernel:role={} -->\n", spec.soul_body, spec.id)
+    };
+    fs::write(dir.join("SOUL.md"), soul_with_marker)?;
 
     let skill_full = format!(
         "---\nname: {}\ndescription: Intent-driven workflow for {} role.\n---\n{}",

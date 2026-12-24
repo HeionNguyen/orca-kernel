@@ -9,7 +9,9 @@ pub mod policy;
 pub mod run;
 pub mod runtime;
 pub mod schema;
+pub mod skills;
 pub mod slot;
+pub mod sync_bots;
 pub mod telemetry;
 pub mod verify;
 
@@ -26,6 +28,7 @@ use args::{Cli, Commands, live_subcommand_names};
 use contract::{DispatchSpecArgs, ProjectCapsuleArgs};
 use mcp_cmd::ServeMcpArgs;
 use runtime::{CalibrateArgs, RecordEventArgs};
+use sync_bots::SyncBotsArgs;
 use telemetry::CliTelemetry;
 use verify::{AuditPlanArgs, AuditReduceArgs, MintReceiptArgs, TierCArgs};
 
@@ -118,6 +121,8 @@ fn command_tag(cmd: &Commands) -> &'static str {
         Commands::AuditPlan { .. } => "audit-plan",
         Commands::Calibrate { .. } => "calibrate",
         Commands::ValidatePacks { .. } => "validate-packs",
+        Commands::Skills { .. } => "skills",
+        Commands::SyncBots { .. } => "sync-bots",
         Commands::VerifyLedger => "verify-ledger",
         Commands::Recover => "recover",
         Commands::Scorecard { .. } => "scorecard",
@@ -132,6 +137,8 @@ fn should_auto_record(cmd: &Commands) -> bool {
             | Commands::Goal { .. }
             | Commands::Deliver { .. }
             | Commands::Gc { .. }
+            | Commands::Skills { .. }
+            | Commands::SyncBots { .. }
             | Commands::VerifyLedger
             | Commands::Recover
             | Commands::Scorecard { .. }
@@ -443,6 +450,22 @@ fn execute_command(cli: Cli, telemetry: &CliTelemetry) -> OrcaResult<()> {
             let live_cmds = live_subcommand_names();
             runtime::handle_validate_packs(&dir, &live_cmds, cli.policy.as_deref())
         }
+        Commands::Skills { action } => skills::handle_skills(action),
+        Commands::SyncBots {
+            packs_dir,
+            orca_bots_dir,
+            mappings,
+            worker_skill_dir,
+            skip_worker_skill,
+            dry_run,
+        } => sync_bots::handle_sync_bots(SyncBotsArgs {
+            packs_dir,
+            orca_bots_dir,
+            mappings,
+            worker_skill_dir,
+            skip_worker_skill,
+            dry_run,
+        }),
         Commands::VerifyLedger => runtime::handle_verify_ledger(cli.ledger),
         Commands::Recover => runtime::handle_recover(cli.ledger),
         Commands::Scorecard { format } => {

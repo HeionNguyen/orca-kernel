@@ -11,6 +11,12 @@ pub const DEFAULT_STATE_DIR: &str = ".orca/state";
 pub const DEFAULT_LEDGER_PATH: &str = ".orca/state/kernel.sqlite";
 /// Canonical S-Glean base symbol fact store path.
 pub const DEFAULT_FACTS_DB_PATH: &str = ".orca/state/base.facts.db";
+/// Canonical per-worktree signed stage lease path written for Ephemeral Workers.
+pub const DEFAULT_STAGE_LEASE_PATH: &str = ".orca/stage-lease.json";
+/// Canonical per-repo HMAC secret key path used to sign and verify `stage-lease.json`.
+pub const DEFAULT_STAGE_LEASE_KEY_PATH: &str = ".orca/state/lease.key";
+/// Canonical user-home relative directory for `orca-kernel` binary and governance packs (`~/.orca/kernel`).
+pub const DEFAULT_KERNEL_HOME_REL: &str = ".orca/kernel";
 /// Canonical default capacity/RTO scheduler domain.
 pub const DEFAULT_SCHEDULER_DOMAIN: &str = "llm-default";
 /// Canonical fallback run identifier when `--run-id` is optional.
@@ -22,15 +28,16 @@ const IGNORED_SEGMENT_NAMES: &[&str] = &[".git", "target", "node_modules"];
 /// Returns `true` iff a workspace-relative directory or file path should be skipped during
 /// snapshots, CoW cloning, and Rust source scanning.
 ///
-/// Specifically excludes `.git`, `target`, `node_modules`, and `.orca/state` while preserving
-/// tracked declarative configuration files such as `.orca/policy.toml` and `.orca/policy.lock`.
+/// Specifically excludes `.git`, `target`, `node_modules`, `.orca/state`, and
+/// `.orca/stage-lease.json` while preserving tracked declarative configuration files
+/// such as `.orca/policy.toml` and `.orca/policy.lock`.
 pub fn is_ignored_workspace_rel_path(rel_path: &str) -> bool {
     let norm = rel_path.replace('\\', "/");
     let trimmed = norm.trim_start_matches("./").trim_matches('/');
     if trimmed.is_empty() {
         return false;
     }
-    if path_is_within(trimmed, DEFAULT_STATE_DIR) {
+    if path_is_within(trimmed, DEFAULT_STATE_DIR) || trimmed == DEFAULT_STAGE_LEASE_PATH {
         return true;
     }
     trimmed
@@ -107,4 +114,23 @@ pub fn detect_secret_marker(text: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignored_workspace_paths_exclude_state_and_stage_lease_only() {
+        assert!(is_ignored_workspace_rel_path(".orca/state/kernel.sqlite"));
+        assert!(is_ignored_workspace_rel_path(".orca/state"));
+        assert!(is_ignored_workspace_rel_path(".orca/stage-lease.json"));
+        assert!(is_ignored_workspace_rel_path("./.orca/stage-lease.json"));
+        assert!(is_ignored_workspace_rel_path(".git/HEAD"));
+        assert!(is_ignored_workspace_rel_path("target/debug/orca-kernel"));
+
+        assert!(!is_ignored_workspace_rel_path(".orca/policy.toml"));
+        assert!(!is_ignored_workspace_rel_path(".orca/policy.lock"));
+        assert!(!is_ignored_workspace_rel_path("crates/orca-types/src/lib.rs"));
+    }
 }

@@ -22,6 +22,8 @@
     "recover",
     "scorecard",
     "validate-packs",
+    "skills",
+    "sync-bots",
     "slot",
     "schedule",
     "calibrate",

@@ -18,7 +18,38 @@ pub const DEFAULT_SOUL_ADVISORY_LINES: usize = 40;
 /// Prose deny-list phrases monitored by soft intent-driven hygiene telemetry (non-blocking).
 const PROSE_DENY_LIST_MARKERS: &[&str] = &["MUST NEVER", "DO NOT EVER", "FORBIDDEN TO", "CẤM "];
 
-/// Typed manifest (`role.json`) for one native Orca Agent bot pack (`~/.orca/bots/<id>/role.json`).
+/// Canonical HTML comment marker prefix embedded in every Control Bot `SOUL.md`.
+pub const SOUL_ROLE_MARKER_PREFIX: &str = "<!-- orca-kernel:role=";
+
+/// Canonical HTML comment marker suffix embedded in every Control Bot `SOUL.md`.
+pub const SOUL_ROLE_MARKER_SUFFIX: &str = " -->";
+
+/// Formats the canonical role marker embedded in a Control Bot's `SOUL.md`.
+pub fn format_role_marker(pack_id: &str) -> String {
+    format!("{SOUL_ROLE_MARKER_PREFIX}{pack_id}{SOUL_ROLE_MARKER_SUFFIX}")
+}
+
+/// Extracts the `orca-kernel` role identifier from `SOUL.md` (`<!-- orca-kernel:role=<id> -->`).
+pub fn parse_role_marker_from_soul(content: &str) -> Option<String> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(SOUL_ROLE_MARKER_PREFIX)
+            && let Some(id_raw) = rest.strip_suffix("-->")
+        {
+            let id = id_raw.trim();
+            if !id.is_empty()
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Typed manifest (`role.json`) for one `orca-kernel` governance bot pack (`~/.orca/kernel/packs/<id>/role.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BotPackManifest {
     pub id: String,
@@ -278,6 +309,21 @@ pub fn validate_bot_packs(
             return Err(OrcaError::Validation(format!(
                 "bot pack '{pack_id}' SOUL.md must be non-empty"
             )));
+        }
+        match parse_role_marker_from_soul(&soul_text) {
+            Some(found) if found == *pack_id => {}
+            Some(found) => {
+                return Err(OrcaError::Validation(format!(
+                    "bot pack '{pack_id}' SOUL.md role marker '{found}' does not match pack id '{pack_id}' (expected '{}')",
+                    format_role_marker(pack_id)
+                )));
+            }
+            None => {
+                return Err(OrcaError::Validation(format!(
+                    "bot pack '{pack_id}' SOUL.md missing canonical role marker '{}'",
+                    format_role_marker(pack_id)
+                )));
+            }
         }
         if axioms.soul_advisory_lines > 0 && soul_lines > axioms.soul_advisory_lines {
             advisories.push(format!(
