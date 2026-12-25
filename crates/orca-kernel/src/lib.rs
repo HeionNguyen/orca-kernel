@@ -28,8 +28,9 @@ pub use guards::{
     ContextualGuard, HumanGateGuard, QualitativeGuard, QuantitativeGuard, QuantitativeUsage,
 };
 pub use mcp::{
-    AdmitInput, CheckpointInput, EditInFrameInput, LensInput, OcapMcpHandler, VerifyInput,
-    connect_ocap_duplex_client, connect_ocap_stdio_process, parse_range_query, serve_mcp_stdio,
+    AdmitInput, CheckpointInput, EditInFrameInput, LensInput, OcapMcpHandler, TextEdit,
+    VerifyInput, connect_ocap_duplex_client, connect_ocap_stdio_process, parse_range_query,
+    serve_mcp_stdio,
 };
 pub use mcp_autodiscover::{AutoDiscoverConfig, AutoDiscoverMcpHandler, ResolvedMcpContextKind};
 pub use otel::{

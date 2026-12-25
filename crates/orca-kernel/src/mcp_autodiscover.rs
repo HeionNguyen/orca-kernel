@@ -10,6 +10,7 @@ use orca_substrate::{SandboxMode, SlotHandle, TreeSnapshot};
 use orca_types::{
     CapToken, DEFAULT_FACTS_DB_PATH, DEFAULT_HELD_OUT_PREFIX, DEFAULT_STAGE_LEASE_KEY_PATH,
     OrcaError, OrcaResult, ProvisionMethod, RoleKind, ToolName, WorkspacePolicy, now_epoch_ms,
+    resolve_main_repo_root,
 };
 use rmcp::ServerHandler;
 use rmcp::model::{
@@ -65,6 +66,7 @@ enum ContextFingerprint {
         lease_path: PathBuf,
         lease_stamp: FileStamp,
         key_stamp: Option<FileStamp>,
+        facts_db_stamp: Option<FileStamp>,
     },
     ControlBot {
         bot_home: PathBuf,
@@ -73,6 +75,7 @@ enum ContextFingerprint {
     },
     UnboundReadOnly {
         root: PathBuf,
+        facts_db_stamp: Option<FileStamp>,
     },
 }
 
@@ -115,10 +118,10 @@ impl Drop for CachedContext {
 /// Single Host `stdio` MCP handler performing `<10µs` lazy `stat`-based 3-context auto-discovery.
 ///
 /// 1. **Worker Lease:** Upward scan finds `<worktree>/.orca/stage-lease.json` → fail-closed HMAC-SHA256
-///    + expiry + worktree verification → grants exact stage `CapToken`.
+///    + expiry + worktree verification → grants exact stage `CapToken` + `base.facts.db`.
 /// 2. **Control Bot:** `cwd` has valid `bot.json` + `SOUL.md` `<!-- orca-kernel:role=<id> -->` → loads
-///    `<packs_dir>/<id>/role.json` with `EditInFrame` stripped (mutations run in Ephemeral Workers).
-/// 3. **Unbound Read-Only:** Default-deny mutation; grants Read-Only `lens` only.
+///    `<packs_dir>/<id>/role.json` with `EditInFrame`/`Verify` stripped and cross-repo `lens(repo=...)` enabled.
+/// 3. **Unbound Read-Only:** Default-deny mutation; grants Read-Only `lens` with automatic main-repo `base.facts.db` discovery.
 #[derive(Clone)]
 pub struct AutoDiscoverMcpHandler {
     config: Arc<AutoDiscoverConfig>,
@@ -145,13 +148,22 @@ impl AutoDiscoverMcpHandler {
                     lease_path.display()
                 ))
             })?;
-            let key_stamp = peek_repo_root_from_lease(&lease_path)
-                .and_then(|repo_root| stat_file(&repo_root.join(DEFAULT_STAGE_LEASE_KEY_PATH)));
+            let peek = peek_lease_paths(&lease_path);
+            let key_stamp = peek
+                .as_ref()
+                .and_then(|(repo_root, _)| stat_file(&repo_root.join(DEFAULT_STAGE_LEASE_KEY_PATH)));
+            let facts_db_stamp = peek.as_ref().and_then(|(repo_root, explicit_db)| {
+                let db_path = explicit_db
+                    .clone()
+                    .unwrap_or_else(|| repo_root.join(DEFAULT_FACTS_DB_PATH));
+                stat_file(&db_path)
+            });
             let fp = ContextFingerprint::WorkerLease {
                 worktree_root: wt_root.clone(),
                 lease_path: lease_path.clone(),
                 lease_stamp,
                 key_stamp,
+                facts_db_stamp,
             };
             if let Some((kind, handler)) = self.check_cache(&fp)? {
                 return Ok((kind, handler));
@@ -203,13 +215,18 @@ impl AutoDiscoverMcpHandler {
             return Ok((kind, handler));
         }
 
-        // Context 3: Unbound / exploratory repo chat -> Default-Deny mutation (Read-Only `lens`).
+        // Context 3: Unbound / exploratory repo or worktree chat -> Default-Deny mutation (Read-Only `lens`).
         let root = find_enclosing_repo_root(&cwd).unwrap_or(cwd);
-        let fp = ContextFingerprint::UnboundReadOnly { root: root.clone() };
+        let main_repo = resolve_main_repo_root(&root);
+        let facts_db_stamp = stat_file(&main_repo.join(DEFAULT_FACTS_DB_PATH));
+        let fp = ContextFingerprint::UnboundReadOnly {
+            root: root.clone(),
+            facts_db_stamp,
+        };
         if let Some((kind, handler)) = self.check_cache(&fp)? {
             return Ok((kind, handler));
         }
-        let (handler, tmp_dir) = self.build_unbound_readonly_handler(&root)?;
+        let (handler, tmp_dir) = self.build_unbound_readonly_handler(&root, &main_repo)?;
         let kind = ResolvedMcpContextKind::UnboundReadOnly { root };
         self.store_cache(fp, kind.clone(), handler.clone(), tmp_dir)?;
         Ok((kind, handler))
@@ -286,12 +303,14 @@ impl AutoDiscoverMcpHandler {
         let mut handler =
             OcapMcpHandler::new(cap_token, slot, engine, otel, sandbox_mode, false)
                 .with_radar_policy(pol.radar);
-        if let Some(db_str) = &lease.facts_db_path {
-            let db_path = PathBuf::from(db_str);
-            if db_path.is_file() {
-                let store = StackedFactStore::open_base(wt_root, &db_path)?;
-                handler = handler.with_fact_store(store);
-            }
+        let db_path = lease
+            .facts_db_path
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo_root.join(DEFAULT_FACTS_DB_PATH));
+        if db_path.is_file() {
+            let store = StackedFactStore::open_base(wt_root, &db_path)?;
+            handler = handler.with_fact_store(store);
         }
         Ok((handler, tmp_dir))
     }
@@ -309,10 +328,12 @@ impl AutoDiscoverMcpHandler {
             )));
         }
         let manifest: BotPackManifest = serde_json::from_str(&fs::read_to_string(&role_json_path)?)?;
-        // Control Bots running in `~/.orca/bots/<folder>` NEVER hold direct EditInFrame;
-        // repository mutations execute exclusively inside Ephemeral Worker worktrees with signed StageLeases.
+        // Control Bots running in `~/.orca/bots/<folder>` NEVER hold direct EditInFrame or
+        // repo-unbound Verify; code mutations and TCB verification execute strictly against
+        // Ephemeral Worker worktrees via signed StageLeases and `orca-kernel verify-worktree`.
         let mut allowed_tools = manifest.allowed_mcp_tools.clone();
         allowed_tools.remove(&ToolName::EditInFrame);
+        allowed_tools.remove(&ToolName::Verify);
         if allowed_tools.is_empty() {
             allowed_tools.insert(ToolName::Lens);
         }
@@ -346,13 +367,18 @@ impl AutoDiscoverMcpHandler {
             otel,
             SandboxMode::TransactionalAirlock,
             false,
-        );
+        )
+        .with_cross_repo_lens(true);
         Ok((manifest.role_kind, handler, tmp_dir))
     }
 
-    fn build_unbound_readonly_handler(&self, root: &Path) -> OrcaResult<(OcapMcpHandler, PathBuf)> {
+    fn build_unbound_readonly_handler(
+        &self,
+        root: &Path,
+        main_repo: &Path,
+    ) -> OrcaResult<(OcapMcpHandler, PathBuf)> {
         let (pol, _) =
-            WorkspacePolicy::load_for_repo(root, self.config.explicit_policy.as_deref())?;
+            WorkspacePolicy::load_for_repo(main_repo, self.config.explicit_policy.as_deref())?;
         let mut allowed_tools = BTreeSet::new();
         allowed_tools.insert(ToolName::Lens);
         let now = now_epoch_ms();
@@ -382,7 +408,7 @@ impl AutoDiscoverMcpHandler {
             false,
         )
         .with_radar_policy(pol.radar);
-        let default_db = root.join(DEFAULT_FACTS_DB_PATH);
+        let default_db = main_repo.join(DEFAULT_FACTS_DB_PATH);
         if default_db.is_file() {
             let store = StackedFactStore::open_base(root, &default_db)?;
             handler = handler.with_fact_store(store);
@@ -401,8 +427,9 @@ impl ServerHandler for AutoDiscoverMcpHandler {
             ))
             .with_instructions(
                 "Single Host orca-kernel OCap MCP Gateway (stdio, --auto-discover). \
-                 Tool visibility and write-frame capabilities are bound dynamically from cwd \
-                 (.orca/stage-lease.json, Control Bot SOUL.md role marker, or Read-Only fallback).",
+                 Control Bots inspect any target repo via `lens(repo=<path>, mode=symbol|body|range|callers|skeleton|thin_slice)`. \
+                 Ephemeral Workers inherit their worktree and `base.facts.db` automatically via `cwd` \
+                 (full `edit_in_frame` surgical hunks + `<5ms` CST/Radar feedback activate when `.orca/stage-lease.json` is bound).",
             )
     }
 
@@ -438,12 +465,17 @@ struct MinimalBotJson {
 #[derive(Deserialize)]
 struct LeaseRepoPeek {
     repo_root: String,
+    #[serde(default)]
+    facts_db_path: Option<String>,
 }
 
-fn peek_repo_root_from_lease(lease_path: &Path) -> Option<PathBuf> {
+fn peek_lease_paths(lease_path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     let raw = fs::read_to_string(lease_path).ok()?;
     let peek: LeaseRepoPeek = serde_json::from_str(&raw).ok()?;
-    Some(PathBuf::from(peek.repo_root))
+    Some((
+        PathBuf::from(peek.repo_root),
+        peek.facts_db_path.map(PathBuf::from),
+    ))
 }
 
 /// Detects a StablyAI Orca Control Bot home (`<dir>/bot.json` + `<dir>/SOUL.md` with canonical role marker).

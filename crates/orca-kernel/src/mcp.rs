@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use orca_engine::KernelEngine;
@@ -7,8 +8,8 @@ use orca_substrate::{
     HermeticBuildEnv, SandboxMode, SandboxPolicy, SlotHandle, run_sandboxed_command,
 };
 use orca_types::{
-    CapToken, OrcaError, OrcaResult, RadarPolicy, ToolName, normalize_rel_path, now_epoch_ms,
-    sha256_str,
+    CapToken, DEFAULT_FACTS_DB_PATH, OrcaError, OrcaResult, RadarPolicy, ToolName, WorkspacePolicy,
+    normalize_rel_path, now_epoch_ms, resolve_main_repo_root, sha256_str,
 };
 use rmcp::handler::server::common::schema_for_input;
 use rmcp::model::{
@@ -81,6 +82,11 @@ pub fn parse_range_query(query: &str) -> OrcaResult<(String, u32, u32)> {
 pub struct LensInput {
     /// Query mode: `"file"` (default), `"symbol"`, `"body"`, `"range"`, `"callers"`, `"skeleton"`, `"thin_slice"`, or `"diff_sketch"`.
     pub mode: Option<String>,
+    /// Optional target repository or Git worktree path for Control Bots running outside the repo
+    /// (e.g. `~/.orca/bots/<role>`). Automatically resolves `main_repo/.orca/state/base.facts.db`
+    /// and enforces repository `held_out_prefixes`. Forbidden for confined Ephemeral Workers.
+    #[serde(default)]
+    pub repo: Option<String>,
     /// Workspace-relative file path (used by `mode="file"` and `mode="skeleton"`).
     pub rel_path: Option<String>,
     /// Symbol name, `Type::method`, or `path.rs:START-END` query (used by `symbol`, `body`, `range`, `callers`, `thin_slice`).
@@ -95,12 +101,28 @@ pub struct LensInput {
     pub max_bytes: Option<usize>,
 }
 
+/// A single surgical search-and-replace hunk applied by `edit_in_frame`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TextEdit {
+    /// Exact existing text to locate uniquely within the target file (must match exactly once).
+    pub old_text: String,
+    /// Replacement UTF-8 text (may be empty to delete `old_text`).
+    pub new_text: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EditInFrameInput {
     /// Workspace-relative file path inside the task's contracted `write_footprint`.
     pub rel_path: String,
-    /// Full UTF-8 replacement content for the file.
-    pub content: String,
+    /// Full UTF-8 replacement content (for creating a new file or full rewrite).
+    /// Mutually exclusive with `edits`.
+    #[serde(default)]
+    pub content: Option<String>,
+    /// Ordered list of surgical search-and-replace hunks applied sequentially against the existing file.
+    /// Each `old_text` MUST match uniquely (fail-closed on 0 or >1 matches).
+    /// Mutually exclusive with `content`.
+    #[serde(default)]
+    pub edits: Option<Vec<TextEdit>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -144,6 +166,7 @@ pub struct OcapMcpHandler {
     quant_guard: Arc<QuantitativeGuard>,
     sandbox_mode: SandboxMode,
     require_human_gate_for_admit: bool,
+    allow_cross_repo_lens: bool,
 }
 
 impl OcapMcpHandler {
@@ -166,6 +189,7 @@ impl OcapMcpHandler {
             quant_guard,
             sandbox_mode,
             require_human_gate_for_admit,
+            allow_cross_repo_lens: false,
         }
     }
 
@@ -182,6 +206,13 @@ impl OcapMcpHandler {
         self
     }
 
+    /// Enables optional `LensInput.repo` targeting for Control Bots running inside `~/.orca/bots/<role>`.
+    /// Confined Ephemeral Workers MUST keep this `false` (default).
+    pub fn with_cross_repo_lens(mut self, allow: bool) -> Self {
+        self.allow_cross_repo_lens = allow;
+        self
+    }
+
     pub fn cap_token(&self) -> &CapToken {
         &self.cap_token
     }
@@ -192,13 +223,13 @@ impl OcapMcpHandler {
             let spec = match tool {
                 ToolName::Lens => Tool::new(
                     ToolName::Lens.as_str(),
-                    "Unified Pull Lens (file | symbol | body | range | callers +-3L | skeleton | thin_slice | diff_sketch) confined to authorized read_roots and denying held-out oracles.",
+                    "Unified Pull Lens (file | symbol | body | range | callers +-3L | skeleton | thin_slice | diff_sketch) confined to authorized read_roots and denying held-out oracles. Control Bots may pass `repo` to inspect any target workspace.",
                     schema_for_input::<LensInput>()
                         .map_err(|e| ErrorData::internal_error(e, None))?,
                 ),
                 ToolName::EditInFrame => Tool::new(
                     ToolName::EditInFrame.as_str(),
-                    "Write a file strictly inside the task's contracted Separation-Logic write_footprint.",
+                    "Apply surgical `edits` ([{old_text, new_text}]) or full `content` strictly inside the task's contracted Separation-Logic write_footprint with instant <5ms CST syntax & radar feedback.",
                     schema_for_input::<EditInFrameInput>()
                         .map_err(|e| ErrorData::internal_error(e, None))?,
                 ),
@@ -227,245 +258,338 @@ impl OcapMcpHandler {
     }
 
     fn handle_lens(&self, input: LensInput) -> OrcaResult<serde_json::Value> {
-        let mode = input.mode.as_deref().unwrap_or("file");
-        let ctx_lines = input.context_lines.unwrap_or(DEFAULT_INLINE_CONTEXT_LINES);
+        if let Some(raw_repo) = input.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let requested = PathBuf::from(raw_repo);
+            if !requested.is_dir() {
+                return Err(OrcaError::NotFound(format!(
+                    "lens target repo directory does not exist: {}",
+                    requested.display()
+                )));
+            }
+            let target_root = fs::canonicalize(&requested)?;
+            let slot_canon = fs::canonicalize(&self.slot.slot_root)
+                .unwrap_or_else(|_| self.slot.slot_root.clone());
 
-        match mode {
-            "file" => {
-                let raw_path = input.rel_path.as_deref().ok_or_else(|| {
-                    OrcaError::Validation("lens mode='file' requires 'rel_path'".to_string())
-                })?;
-                ContextualGuard::check_read(&self.cap_token, raw_path)?;
-                let norm = normalize_rel_path(raw_path)?;
-                let full_path = self.slot.slot_root.join(&norm);
-                let bytes = fs::read(&full_path)
-                    .map_err(|e| OrcaError::NotFound(format!("cannot read '{norm}': {e}")))?;
-                let limit = input.max_bytes.unwrap_or(DEFAULT_LENS_MAX_BYTES);
-                let truncated = bytes.len() > limit;
-                let slice = if truncated { &bytes[..limit] } else { &bytes };
-                let content = String::from_utf8_lossy(slice).into_owned();
-                Ok(serde_json::json!({
-                    "mode": "file",
-                    "path": norm,
-                    "bytes": bytes.len(),
-                    "truncated": truncated,
-                    "content": content,
-                }))
-            }
-            "skeleton" => {
-                let raw_path = input.rel_path.as_deref().ok_or_else(|| {
-                    OrcaError::Validation("lens mode='skeleton' requires 'rel_path'".to_string())
-                })?;
-                ContextualGuard::check_read(&self.cap_token, raw_path)?;
-                let norm = normalize_rel_path(raw_path)?;
-                let store = self.require_fact_store()?;
-                let skeleton = store.hierarchical_skeleton(&norm)?;
-                Ok(serde_json::json!({
-                    "mode": "skeleton",
-                    "path": norm,
-                    "line_count": skeleton.len(),
-                    "skeleton": skeleton,
-                }))
-            }
-            "symbol" => {
-                let q = input.query.as_deref().ok_or_else(|| {
-                    OrcaError::Validation("lens mode='symbol' requires 'query'".to_string())
-                })?;
-                let store = self.require_fact_store()?;
-                let raw_matches = store.lookup_symbol(q, 10)?;
-                let mut authorized = Vec::new();
-                for node in raw_matches {
-                    if self.cap_token.can_read(&node.rel_path).unwrap_or(false) {
-                        let snippet = read_inline_snippet(
-                            store.active_source_root(),
-                            &node.rel_path,
-                            node.start_line,
-                            ctx_lines,
-                        );
-                        authorized.push(serde_json::json!({
-                            "symbol_id": node.symbol_id,
-                            "qualified_name": node.qualified_name,
-                            "rel_path": node.rel_path,
-                            "node_class": node.node_class,
-                            "node_subkind": node.node_subkind,
-                            "signature": node.signature,
-                            "start_line": node.start_line,
-                            "end_line": node.end_line,
-                            "provenance": node.provenance,
-                            "inline_snippet": snippet,
-                        }));
+            if target_root != slot_canon {
+                if !self.allow_cross_repo_lens {
+                    return Err(OrcaError::CapabilityViolation(format!(
+                        "cross-repo lens 'repo' override ('{}') is forbidden in confined worker/repository contexts",
+                        requested.display()
+                    )));
+                }
+                let main_repo = resolve_main_repo_root(&target_root);
+                let (pol, _) = WorkspacePolicy::load_for_repo(&main_repo, None)?;
+                let mut effective_cap = (*self.cap_token).clone();
+                if !effective_cap.denied_read_prefixes.is_empty() {
+                    for prefix in &pol.topology.held_out_prefixes {
+                        if !effective_cap.denied_read_prefixes.contains(prefix) {
+                            effective_cap.denied_read_prefixes.push(prefix.clone());
+                        }
                     }
                 }
-                if authorized.is_empty() {
-                    return Ok(serde_json::json!({
-                        "mode": "symbol",
-                        "status": "no_confident_match",
-                        "query": q,
-                        "matches": [],
+                let db_path = main_repo.join(DEFAULT_FACTS_DB_PATH);
+                let cross_store = if db_path.is_file() {
+                    Some(StackedFactStore::open_base(&target_root, &db_path)?)
+                } else {
+                    None
+                };
+                return execute_lens_query(
+                    &input,
+                    &target_root,
+                    cross_store.as_ref(),
+                    &effective_cap,
+                );
+            }
+        }
+
+        execute_lens_query(
+            &input,
+            &self.slot.slot_root,
+            self.fact_store.as_ref(),
+            &self.cap_token,
+        )
+    }
+}
+
+fn require_fact_store(store: Option<&StackedFactStore>) -> OrcaResult<&StackedFactStore> {
+    store.ok_or_else(|| {
+        OrcaError::Validation(
+            "semantic lens query requested, but no S-Glean StackedFactStore is attached (run `orca-kernel index --repo <repo>` first)".to_string(),
+        )
+    })
+}
+
+fn execute_lens_query(
+    input: &LensInput,
+    source_root: &Path,
+    fact_store: Option<&StackedFactStore>,
+    cap_token: &CapToken,
+) -> OrcaResult<serde_json::Value> {
+    let mode = input.mode.as_deref().unwrap_or("file");
+    let ctx_lines = input.context_lines.unwrap_or(DEFAULT_INLINE_CONTEXT_LINES);
+
+    match mode {
+        "file" => {
+            let raw_path = input.rel_path.as_deref().ok_or_else(|| {
+                OrcaError::Validation("lens mode='file' requires 'rel_path'".to_string())
+            })?;
+            ContextualGuard::check_read(cap_token, raw_path)?;
+            let norm = normalize_rel_path(raw_path)?;
+            let full_path = source_root.join(&norm);
+            let bytes = fs::read(&full_path)
+                .map_err(|e| OrcaError::NotFound(format!("cannot read '{norm}': {e}")))?;
+            let limit = input.max_bytes.unwrap_or(DEFAULT_LENS_MAX_BYTES);
+            let truncated = bytes.len() > limit;
+            let slice = if truncated { &bytes[..limit] } else { &bytes };
+            let content = String::from_utf8_lossy(slice).into_owned();
+            Ok(serde_json::json!({
+                "mode": "file",
+                "path": norm,
+                "bytes": bytes.len(),
+                "truncated": truncated,
+                "content": content,
+            }))
+        }
+        "skeleton" => {
+            let raw_path = input.rel_path.as_deref().ok_or_else(|| {
+                OrcaError::Validation("lens mode='skeleton' requires 'rel_path'".to_string())
+            })?;
+            ContextualGuard::check_read(cap_token, raw_path)?;
+            let norm = normalize_rel_path(raw_path)?;
+            let store = require_fact_store(fact_store)?;
+            let skeleton = store.hierarchical_skeleton(&norm)?;
+            Ok(serde_json::json!({
+                "mode": "skeleton",
+                "path": norm,
+                "line_count": skeleton.len(),
+                "skeleton": skeleton,
+            }))
+        }
+        "symbol" => {
+            let q = input.query.as_deref().ok_or_else(|| {
+                OrcaError::Validation("lens mode='symbol' requires 'query'".to_string())
+            })?;
+            let store = require_fact_store(fact_store)?;
+            let raw_matches = store.lookup_symbol(q, 10)?;
+            let mut authorized = Vec::new();
+            for node in raw_matches {
+                if cap_token.can_read(&node.rel_path).unwrap_or(false) {
+                    let snippet = read_inline_snippet(
+                        store.active_source_root(),
+                        &node.rel_path,
+                        node.start_line,
+                        ctx_lines,
+                    );
+                    authorized.push(serde_json::json!({
+                        "symbol_id": node.symbol_id,
+                        "qualified_name": node.qualified_name,
+                        "rel_path": node.rel_path,
+                        "node_class": node.node_class,
+                        "node_subkind": node.node_subkind,
+                        "signature": node.signature,
+                        "start_line": node.start_line,
+                        "end_line": node.end_line,
+                        "provenance": node.provenance,
+                        "inline_snippet": snippet,
                     }));
                 }
-                Ok(serde_json::json!({
+            }
+            if authorized.is_empty() {
+                return Ok(serde_json::json!({
                     "mode": "symbol",
-                    "status": "ok",
+                    "status": "no_confident_match",
                     "query": q,
-                    "matches": authorized,
-                }))
+                    "matches": [],
+                }));
             }
-            "body" => {
-                let q = input.query.as_deref().ok_or_else(|| {
-                    OrcaError::Validation("lens mode='body' requires 'query'".to_string())
-                })?;
-                let max_lines = input.max_lines.unwrap_or(DEFAULT_LENS_MAX_LINES);
-                let store = self.require_fact_store()?;
-                let raw_matches = store.lookup_symbol(q, 5)?;
-                let mut authorized = Vec::new();
-                for node in raw_matches {
-                    if self.cap_token.can_read(&node.rel_path).unwrap_or(false) {
-                        let (eff_start, eff_end, total_file_lines, truncated, body) =
-                            read_line_range(
-                                store.active_source_root(),
-                                &node.rel_path,
-                                node.start_line,
-                                node.end_line,
-                                max_lines,
-                            )?;
-                        authorized.push(serde_json::json!({
-                            "symbol_id": node.symbol_id,
-                            "qualified_name": node.qualified_name,
-                            "rel_path": node.rel_path,
-                            "start_line": eff_start,
-                            "end_line": eff_end,
-                            "total_file_lines": total_file_lines,
-                            "truncated": truncated,
-                            "body": body,
-                        }));
-                    }
-                }
-                if authorized.is_empty() {
-                    return Ok(serde_json::json!({
-                        "mode": "body",
-                        "status": "no_confident_match",
-                        "query": q,
-                        "matches": [],
+            Ok(serde_json::json!({
+                "mode": "symbol",
+                "status": "ok",
+                "query": q,
+                "matches": authorized,
+            }))
+        }
+        "body" => {
+            let q = input.query.as_deref().ok_or_else(|| {
+                OrcaError::Validation("lens mode='body' requires 'query'".to_string())
+            })?;
+            let max_lines = input.max_lines.unwrap_or(DEFAULT_LENS_MAX_LINES);
+            let store = require_fact_store(fact_store)?;
+            let raw_matches = store.lookup_symbol(q, 5)?;
+            let mut authorized = Vec::new();
+            for node in raw_matches {
+                if cap_token.can_read(&node.rel_path).unwrap_or(false) {
+                    let (eff_start, eff_end, total_file_lines, truncated, body) = read_line_range(
+                        store.active_source_root(),
+                        &node.rel_path,
+                        node.start_line,
+                        node.end_line,
+                        max_lines,
+                    )?;
+                    authorized.push(serde_json::json!({
+                        "symbol_id": node.symbol_id,
+                        "qualified_name": node.qualified_name,
+                        "rel_path": node.rel_path,
+                        "start_line": eff_start,
+                        "end_line": eff_end,
+                        "total_file_lines": total_file_lines,
+                        "truncated": truncated,
+                        "body": body,
                     }));
                 }
-                Ok(serde_json::json!({
+            }
+            if authorized.is_empty() {
+                return Ok(serde_json::json!({
                     "mode": "body",
-                    "status": "ok",
+                    "status": "no_confident_match",
                     "query": q,
-                    "matches": authorized,
-                }))
+                    "matches": [],
+                }));
             }
-            "range" => {
-                let q = input.query.as_deref().ok_or_else(|| {
-                    OrcaError::Validation("lens mode='range' requires 'query'".to_string())
-                })?;
-                let max_lines = input.max_lines.unwrap_or(DEFAULT_LENS_MAX_LINES);
-                let (rel_path, start, end) = parse_range_query(q)?;
-                ContextualGuard::check_read(&self.cap_token, &rel_path)?;
-                let norm = normalize_rel_path(&rel_path)?;
-                let source_root = self
-                    .fact_store
-                    .as_ref()
-                    .map(|s| s.active_source_root())
-                    .unwrap_or(self.slot.slot_root.as_path());
-                let (eff_start, eff_end, total_file_lines, truncated, content) =
-                    read_line_range(source_root, &norm, start, end, max_lines)?;
-                Ok(serde_json::json!({
-                    "mode": "range",
-                    "status": "ok",
-                    "rel_path": norm,
-                    "start_line": eff_start,
-                    "end_line": eff_end,
-                    "total_file_lines": total_file_lines,
-                    "truncated": truncated,
-                    "content": content,
-                }))
-            }
-            "callers" => {
-                let q = input.query.as_deref().ok_or_else(|| {
-                    OrcaError::Validation("lens mode='callers' requires 'query'".to_string())
-                })?;
-                let store = self.require_fact_store()?;
-                let raw_hits = store.find_callers_inline(q, ctx_lines, 25)?;
-                let authorized: Vec<_> = raw_hits
-                    .into_iter()
-                    .filter(|h| self.cap_token.can_read(&h.rel_path).unwrap_or(false))
-                    .collect();
-                if authorized.is_empty() {
-                    return Ok(serde_json::json!({
-                        "mode": "callers",
-                        "status": "no_confident_match",
-                        "query": q,
-                        "context_lines": ctx_lines,
-                        "hits": [],
-                    }));
-                }
-                Ok(serde_json::json!({
+            Ok(serde_json::json!({
+                "mode": "body",
+                "status": "ok",
+                "query": q,
+                "matches": authorized,
+            }))
+        }
+        "range" => {
+            let q = input.query.as_deref().ok_or_else(|| {
+                OrcaError::Validation("lens mode='range' requires 'query'".to_string())
+            })?;
+            let max_lines = input.max_lines.unwrap_or(DEFAULT_LENS_MAX_LINES);
+            let (rel_path, start, end) = parse_range_query(q)?;
+            ContextualGuard::check_read(cap_token, &rel_path)?;
+            let norm = normalize_rel_path(&rel_path)?;
+            let eff_root = fact_store
+                .map(|s| s.active_source_root())
+                .unwrap_or(source_root);
+            let (eff_start, eff_end, total_file_lines, truncated, content) =
+                read_line_range(eff_root, &norm, start, end, max_lines)?;
+            Ok(serde_json::json!({
+                "mode": "range",
+                "status": "ok",
+                "rel_path": norm,
+                "start_line": eff_start,
+                "end_line": eff_end,
+                "total_file_lines": total_file_lines,
+                "truncated": truncated,
+                "content": content,
+            }))
+        }
+        "callers" => {
+            let q = input.query.as_deref().ok_or_else(|| {
+                OrcaError::Validation("lens mode='callers' requires 'query'".to_string())
+            })?;
+            let store = require_fact_store(fact_store)?;
+            let raw_hits = store.find_callers_inline(q, ctx_lines, 25)?;
+            let authorized: Vec<_> = raw_hits
+                .into_iter()
+                .filter(|h| cap_token.can_read(&h.rel_path).unwrap_or(false))
+                .collect();
+            if authorized.is_empty() {
+                return Ok(serde_json::json!({
                     "mode": "callers",
-                    "status": "ok",
+                    "status": "no_confident_match",
                     "query": q,
                     "context_lines": ctx_lines,
-                    "hits": authorized,
-                }))
+                    "hits": [],
+                }));
             }
-            "thin_slice" => {
-                let q = input.query.as_deref().ok_or_else(|| {
-                    OrcaError::Validation("lens mode='thin_slice' requires 'query'".to_string())
-                })?;
-                let depth = input.depth.unwrap_or(1);
-                let store = self.require_fact_store()?;
-                let node = store
-                    .lookup_symbol(q, 10)?
-                    .into_iter()
-                    .find(|n| self.cap_token.can_read(&n.rel_path).unwrap_or(false));
-                let Some(target) = node else {
-                    return Ok(serde_json::json!({
-                        "mode": "thin_slice",
-                        "status": "no_confident_match",
-                        "query": q,
-                    }));
-                };
-                let src = fs::read_to_string(store.active_source_root().join(&target.rel_path))?;
-                let slice = compute_thin_slice(&src, &target, depth);
-                Ok(serde_json::json!({
-                    "mode": "thin_slice",
-                    "status": "ok",
-                    "slice": slice,
-                }))
-            }
-            "diff_sketch" => {
-                let store = self.require_fact_store()?;
-                let sketch = store.compute_semantic_diff_sketch("base", "overlay")?;
-                // Filter touched_files & public_api_changes strictly to readable paths.
-                let readable_changes: Vec<_> = sketch
-                    .public_api_changes
-                    .into_iter()
-                    .filter(|c| self.cap_token.can_read(&c.rel_path).unwrap_or(false))
-                    .collect();
-                Ok(serde_json::json!({
-                    "mode": "diff_sketch",
-                    "schema": sketch.schema,
-                    "early_cutoff_crates": sketch.early_cutoff_crates,
-                    "invalidated_crates": sketch.invalidated_crates,
-                    "public_api_changes": readable_changes,
-                    "coverage_gaps": sketch.coverage_gaps,
-                }))
-            }
-            other => Err(OrcaError::Validation(format!(
-                "unsupported lens mode '{other}': expected file|symbol|body|range|callers|skeleton|thin_slice|diff_sketch"
-            ))),
+            Ok(serde_json::json!({
+                "mode": "callers",
+                "status": "ok",
+                "query": q,
+                "context_lines": ctx_lines,
+                "hits": authorized,
+            }))
         }
+        "thin_slice" => {
+            let q = input.query.as_deref().ok_or_else(|| {
+                OrcaError::Validation("lens mode='thin_slice' requires 'query'".to_string())
+            })?;
+            let depth = input.depth.unwrap_or(1);
+            let store = require_fact_store(fact_store)?;
+            let node = store
+                .lookup_symbol(q, 10)?
+                .into_iter()
+                .find(|n| cap_token.can_read(&n.rel_path).unwrap_or(false));
+            let Some(target) = node else {
+                return Ok(serde_json::json!({
+                    "mode": "thin_slice",
+                    "status": "no_confident_match",
+                    "query": q,
+                }));
+            };
+            let src = fs::read_to_string(store.active_source_root().join(&target.rel_path))?;
+            let slice = compute_thin_slice(&src, &target, depth);
+            Ok(serde_json::json!({
+                "mode": "thin_slice",
+                "status": "ok",
+                "slice": slice,
+            }))
+        }
+        "diff_sketch" => {
+            let store = require_fact_store(fact_store)?;
+            let sketch = store.compute_semantic_diff_sketch("base", "overlay")?;
+            // Filter touched_files & public_api_changes strictly to readable paths.
+            let readable_changes: Vec<_> = sketch
+                .public_api_changes
+                .into_iter()
+                .filter(|c| cap_token.can_read(&c.rel_path).unwrap_or(false))
+                .collect();
+            Ok(serde_json::json!({
+                "mode": "diff_sketch",
+                "schema": sketch.schema,
+                "early_cutoff_crates": sketch.early_cutoff_crates,
+                "invalidated_crates": sketch.invalidated_crates,
+                "public_api_changes": readable_changes,
+                "coverage_gaps": sketch.coverage_gaps,
+            }))
+        }
+        other => Err(OrcaError::Validation(format!(
+            "unsupported lens mode '{other}': expected file|symbol|body|range|callers|skeleton|thin_slice|diff_sketch"
+        ))),
     }
+}
 
-    fn require_fact_store(&self) -> OrcaResult<&StackedFactStore> {
-        self.fact_store.as_ref().ok_or_else(|| {
-            OrcaError::Validation(
-                "semantic lens query requested, but no S-Glean StackedFactStore is attached to this socket".to_string(),
-            )
-        })
+/// Applies ordered surgical search-and-replace hunks to `original` (fail-closed on 0 or >1 matches).
+fn apply_surgical_edits(
+    rel_path: &str,
+    original: &str,
+    edits: &[TextEdit],
+) -> OrcaResult<(String, u64)> {
+    if edits.is_empty() {
+        return Err(OrcaError::Validation(
+            "edit_in_frame `edits` list must be non-empty".to_string(),
+        ));
     }
+    let mut current = original.to_string();
+    let mut delta_bytes = 0u64;
+    for (idx, edit) in edits.iter().enumerate() {
+        if edit.old_text.is_empty() {
+            return Err(OrcaError::Validation(format!(
+                "edit_in_frame edit #{idx} in '{rel_path}' has empty `old_text`"
+            )));
+        }
+        let match_count = current.matches(&edit.old_text).count();
+        if match_count == 0 {
+            return Err(OrcaError::Validation(format!(
+                "edit_in_frame edit #{idx} `old_text` not found in '{rel_path}'"
+            )));
+        }
+        if match_count > 1 {
+            return Err(OrcaError::Validation(format!(
+                "edit_in_frame edit #{idx} `old_text` matched {match_count} times in '{rel_path}' (must match uniquely)"
+            )));
+        }
+        current = current.replacen(&edit.old_text, &edit.new_text, 1);
+        delta_bytes = delta_bytes.saturating_add(edit.new_text.len() as u64);
+    }
+    Ok((current, delta_bytes))
+}
 
+impl OcapMcpHandler {
     async fn dispatch_tool(
         &self,
         tool_name_str: &str,
@@ -488,29 +612,60 @@ impl OcapMcpHandler {
             }
             ToolName::EditInFrame => {
                 let input: EditInFrameInput = serde_json::from_value(args_val)?;
-                let byte_len = input.content.len() as u64;
-                // Class 1 Guard: Quantitative call + write byte budget check.
-                self.quant_guard
-                    .check_and_consume(byte_len, now_epoch_ms())?;
-                // Class 2 Guard: Write footprint containment check.
+                // Class 2 Guard FIRST: Write footprint containment check before any disk access.
                 ContextualGuard::check_write(&self.cap_token, &input.rel_path)?;
-                // Class 3 Guard: Qualitative destructive/secret content check.
-                QualitativeGuard::inspect_text("edit_in_frame.content", &input.content)?;
-
                 let norm = normalize_rel_path(&input.rel_path)?;
                 let full_path = self.slot.slot_root.join(&norm);
+
+                let (final_content, charged_bytes, edit_mode, edits_applied) =
+                    match (input.content, input.edits) {
+                        (Some(_), Some(_)) => {
+                            return Err(OrcaError::Validation(
+                                "edit_in_frame accepts either `content` or `edits`, not both"
+                                    .to_string(),
+                            ));
+                        }
+                        (None, None) => {
+                            return Err(OrcaError::Validation(
+                                "edit_in_frame requires either `content` (full write) or `edits` (surgical hunks)"
+                                    .to_string(),
+                            ));
+                        }
+                        (Some(content), None) => {
+                            let bytes = content.len() as u64;
+                            (content, bytes, "full_content", 0usize)
+                        }
+                        (None, Some(edits)) => {
+                            let existing = fs::read_to_string(&full_path).map_err(|e| {
+                                OrcaError::NotFound(format!(
+                                    "cannot apply surgical edits to '{norm}': {e}"
+                                ))
+                            })?;
+                            let count = edits.len();
+                            let (updated, delta_bytes) =
+                                apply_surgical_edits(&norm, &existing, &edits)?;
+                            (updated, delta_bytes, "surgical_edits", count)
+                        }
+                    };
+
+                // Class 1 Guard: Quantitative call + write byte budget check.
+                self.quant_guard
+                    .check_and_consume(charged_bytes, now_epoch_ms())?;
+                // Class 3 Guard: Qualitative destructive/secret content check on full resulting content.
+                QualitativeGuard::inspect_text("edit_in_frame.content", &final_content)?;
+
                 if let Some(parent) = full_path.parent() {
                     fs::create_dir_all(parent)?;
                 }
-                fs::write(&full_path, input.content.as_bytes())?;
+                fs::write(&full_path, final_content.as_bytes())?;
 
                 // SWE-agent ACI Rule #2 (Edit-with-Instant-Feedback):
                 // Immediate lossless `ra_ap_syntax` parse + policy-configured static radar check (< 5 ms).
                 let (syntax_ok, parse_error_count, radar_blocking_count, radar_messages) =
                     if norm.ends_with(".rs") {
-                        let parsed = orca_intel::parse_rust_file("slot", &norm, &input.content);
+                        let parsed = orca_intel::parse_rust_file("slot", &norm, &final_content);
                         let radar =
-                            orca_verify::scan_source(&norm, &input.content, &self.radar_policy);
+                            orca_verify::scan_source(&norm, &final_content, &self.radar_policy);
                         let blocking: Vec<String> = radar
                             .iter()
                             .filter(|r| {
@@ -533,8 +688,10 @@ impl OcapMcpHandler {
 
                 Ok(serde_json::json!({
                     "path": norm,
-                    "bytes_written": byte_len,
-                    "sha256": sha256_str(&input.content),
+                    "mode": edit_mode,
+                    "edits_applied": edits_applied,
+                    "bytes_written": final_content.len(),
+                    "sha256": sha256_str(&final_content),
                     "syntax_ok": syntax_ok,
                     "parse_error_count": parse_error_count,
                     "radar_blocking_count": radar_blocking_count,
