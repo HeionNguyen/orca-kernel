@@ -26,10 +26,11 @@ orca-kernel mint-receipt \
 orca-kernel record-event --kind task_passed --task-id <stage-id> --wave <w> --role core
 ```
 
-## 4. Policy Triangulation & Architectural Drift Verification
-Extract compiler ground-truth facts (`cargo metadata`, `[workspace.lints]`, entrypoints, normative docs), author/update `.orca/policy.toml` with provenance anchors, and verify all 4 reconciliation quadrants before ratification:
+## 4. Canonical Spec IR Normalization & TCB Deterministic Compilation
+Read `.orca/state/policy-facts.json` (DAG, lints, entrypoints, normative doc headings) plus raw normative docs (`AGENTS.md`, `docs/*.md`, `scripts/*.sh`), normalize rules with provenance & `[[conflicts]]` into `.orca/spec.ir.toml` (Single Source of Truth), and compile deterministically via TCB (0 LLM) into `.orca/policy.toml`, `.orca/SPEC-CANONICAL.md`, and `.orca/state/policy-dossier.md`:
 ```bash
-orca-kernel policy extract-facts --repo . --out .orca/state/facts.json
-orca-kernel policy reconcile --repo .
+orca-kernel policy schema --spec-ir --example
+orca-kernel policy readiness --repo . --write-facts
+orca-kernel policy compile --repo . --dossier-out .orca/state/policy-dossier.md
 orca-kernel policy check --repo .
 ```

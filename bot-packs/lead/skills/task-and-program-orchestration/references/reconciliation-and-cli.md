@@ -13,9 +13,8 @@ export ORCA_KERNEL_POLICY=".orca/policy.toml"
 
 ## 2. Standard Control-Plane Command Sequence
 ```bash
-# Bootstrap ledger, policy (if absent), DAG, and S-Glean symbol index
-orca-kernel init
-orca-kernel policy init --repo . --preset neutral          # or --preset rust-multi-tier
+# Start Mealy RunFsm directly (auto-detects policy readiness; enters `policy_syncing` if missing/scaffold/drifted)
+orca-kernel --ledger .orca/state/kernel.sqlite --run-id <run-id> run start --repo . --intent "<objective>"
 orca-kernel dag --repo .
 orca-kernel index --repo . --db .orca/state/base.facts.db
 
@@ -40,7 +39,7 @@ orca-kernel mint-receipt \
 
 ## 3. Schema Discovery & Quotient Fix
 - Inspect exact Draft 2020-12 DTO schemas with examples on demand:
-  `orca-kernel schema <contract|verdicts|findings|receipts|assurance-receipt|role|policy|delivery-evidence|facts|reconcile|goal> --example`
+  `orca-kernel schema <contract|verdicts|findings|receipts|assurance-receipt|role|policy|spec-ir|delivery-evidence|facts|reconcile|goal> --example`
 - Narrow Round-2+ remediation strictly to failing obligations:
   `orca-kernel quotient-fix --contract .orca/state/contract.ir.json --findings .orca/state/findings-r1.json --round 2 --out .orca/state/quotient-fix-r2.json`
 - Final release verification:
@@ -69,12 +68,16 @@ orca-kernel dispatch-spec \
   --domain llm-default --out-dir .orca/state/dispatch-w1
 ```
 
-## 6. Zero-Boilerplate Mealy Driver (`run`), Policy Triangulation & Bounded Goal Supervisor
+## 6. Zero-Touch Canonical Policy Sync (`PolicySyncing`), Mealy Driver & Bounded Goal Supervisor
 ```bash
-# Policy Triangulation & Drift Check
-orca-kernel policy extract-facts --repo . --out .orca/state/facts.json
-orca-kernel policy reconcile --repo .
-orca-kernel policy check --repo .
+# When `run start` emits `action_kind = "bootstrap_policy"` (`policy_syncing`):
+#   1. @core reads `.orca/state/policy-facts.json` + raw docs -> writes `.orca/spec.ir.toml`
+#   2. @audit cross-checks `.orca/spec.ir.toml` completeness against raw normative docs
+#   3. TCB compiles deterministically (0 LLM):
+orca-kernel policy compile --repo . --dossier-out .orca/state/policy-dossier.md
+#   4. @ops publishes 1-Click `needs-you` card, pauses for Owner, then locks & advances:
+orca-kernel policy lock --repo .
+orca-kernel --ledger .orca/state/kernel.sqlite --run-id <run-id> run advance --repo . --state bootstrapped
 
 # Standard single-slice Mealy driver (zero workflow prose needed in prompt)
 orca-kernel --ledger .orca/state/kernel.sqlite --run-id <run-id> run start --repo . --intent "<slice>"

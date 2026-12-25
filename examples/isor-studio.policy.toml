@@ -1,21 +1,13 @@
-# Declarative Policy-as-Data manifest for `isor-studio`
-#
-# Separation of Mechanism from Policy (Lampson 1974):
-# All repo-specific topology rules, thin-entrypoint budgets, layer-inversion
-# import guards, Cargo DAG boundaries, soft context budgets, and required pack
-# rosters live here as declarative data — never hardcoded inside `orca-kernel`.
-#
-# Usage:
-#   cp examples/isor-studio.policy.toml <path/to/isor-studio>/.orca/policy.toml
-#   # or pass explicitly:
-#   orca-kernel --policy examples/isor-studio.policy.toml radar --repo <repo> --paths ...
-
 schema_version = 2
 project_name = "isor-studio"
 ecosystem = "rust"
 
 [sources]
-normative_docs = ["AGENTS.md", "docs/02-SYSTEM-ARCHITECTURE.md", "docs/05-ARCHITECTURE-ROADMAP.md"]
+normative_docs = [
+    "AGENTS.md",
+    "docs/02-SYSTEM-ARCHITECTURE.md",
+    "docs/05-ARCHITECTURE-ROADMAP.md",
+]
 gate_scripts = ["scripts/repo-gate.sh"]
 inherit_cargo_workspace_lints = true
 
@@ -25,82 +17,295 @@ default_owner = "backend"
 held_out_prefixes = ["held_out_tests"]
 
 [[topology.rules]]
-crate_patterns = ["*-ui", "*-ui-kit", "*-workspace"]
-path_patterns = ["crates/*-ui/**", "crates/*-workspace/**"]
+crate_patterns = [
+    "isor-core",
+    "isor-protocol",
+    "*-core",
+    "*-protocol",
+]
+path_patterns = [
+    "Cargo.toml",
+    "AGENTS.md",
+    "docs/**",
+    "crates/isor-core/**",
+    "crates/isor-protocol/**",
+]
+tier_tag = "shared"
+owner_role = "core"
+provenance = "AGENTS.md#section-1"
+
+[[topology.rules]]
+crate_patterns = [
+    "isor-session",
+    "isor-score",
+    "isor-engine",
+    "isor-plugin-host",
+    "isor-plugin-bridge",
+    "isor-catalog",
+    "isor-analysis",
+    "isor-harness",
+    "isor-cli",
+]
+path_patterns = [
+    "crates/isor-analysis/**",
+    "crates/isor-cli/**",
+    "crates/isor-plugin-bridge/**",
+    "crates/isor-plugin-host/**",
+    "crates/isor-score/**",
+    "crates/isor-catalog/**",
+    "crates/isor-engine/**",
+    "crates/isor-session/**",
+    "crates/isor-harness/**",
+]
+tier_tag = "backend"
+owner_role = "backend"
+provenance = "AGENTS.md#section-1"
+
+[[topology.rules]]
+crate_patterns = [
+    "isor-ui-kit",
+    "isor-timeline-ui",
+    "isor-mixer-ui",
+    "isor-chat-ui",
+    "isor-workspace",
+    "*-ui",
+    "*-ui-kit",
+    "*-workspace",
+]
+path_patterns = [
+    "crates/*-ui/**",
+    "crates/*-workspace/**",
+    "crates/isor-ui-kit/**",
+    "crates/isor-chat-ui/**",
+    "crates/isor-mixer-ui/**",
+    "crates/isor-timeline-ui/**",
+    "crates/isor-workspace/**",
+]
 tier_tag = "ui"
 owner_role = "frontend"
 provenance = "AGENTS.md#section-1"
 
 [[topology.rules]]
-crate_patterns = ["*-app"]
-path_patterns = ["crates/*-app/**"]
+crate_patterns = [
+    "isor-app",
+    "*-app",
+]
+path_patterns = [
+    "crates/*-app/**",
+    "crates/isor-app/**",
+]
 tier_tag = "glue"
 owner_role = "core"
 provenance = "AGENTS.md#section-1"
 
-[[topology.rules]]
-crate_patterns = ["*-core", "*-protocol", "*-types", "root"]
-path_patterns = ["Cargo.toml", "docs/**", "AGENTS.md"]
-tier_tag = "shared"
-owner_role = "core"
-provenance = "AGENTS.md#section-1"
-
 [radar]
-critical_rt_paths = ["**/src/rt/**", "**/rt/**"]
+critical_rt_paths = [
+    "crates/isor-engine/src/rt/**",
+    "crates/isor-plugin-bridge/src/rt/**",
+    "**/src/rt/**",
+]
 check_prod_panics = true
 check_hardcoded_secrets = true
 check_wildcard_arms = true
 
 [[radar.entrypoint_limits]]
-path_pattern = "crates/*-app/src/main.rs"
+path_pattern = "crates/isor-app/src/main.rs"
 max_lines = 150
 severity = "p1"
 reason = "thin binary glue entrypoint must stay concise with zero business/DSP logic"
 provenance = "AGENTS.md#section-1"
 
 [[radar.forbidden_imports]]
-rule_id = "RADAR-LAYER-INVERSION"
-path_patterns = ["crates/*-ui/**", "crates/*-workspace/**"]
+rule_id = "RADAR-CST-SHARED-IMPORTS"
+path_patterns = [
+    "crates/isor-core/**",
+    "crates/isor-protocol/**",
+    "docs/**",
+]
 forbidden_prefixes = [
-  "cpal::",
-  "midir::",
-  "clack_host::",
-  "vst3::",
-  "rusqlite::",
-  "isor_engine::",
-  "isor_session::",
-  "isor_plugin_host::",
-  "isor_plugin_bridge::",
+    "gpui::",
+    "cpal::",
+    "midir::",
+    "clack_host::",
+    "vst3::",
+    "rusqlite::",
+    "tokio::",
+    "isor_analysis::",
+    "isor_catalog::",
+    "isor_cli::",
+    "isor_engine::",
+    "isor_harness::",
+    "isor_plugin_bridge::",
+    "isor_plugin_host::",
+    "isor_score::",
+    "isor_session::",
+    "isor_chat_ui::",
+    "isor_mixer_ui::",
+    "isor_timeline_ui::",
+    "isor_ui_kit::",
+    "isor_workspace::",
+    "isor_app::",
+]
+severity = "p0"
+reason = "Tier `shared` architectural boundary (forbidden internal tiers: backend, ui, glue; forbidden external crates: gpui, cpal, midir, clack-host, vst3, rusqlite, tokio)"
+provenance = "AGENTS.md#section-1"
+
+[[radar.forbidden_imports]]
+rule_id = "RADAR-CST-BACKEND-IMPORTS"
+path_patterns = [
+    "crates/isor-analysis/**",
+    "crates/isor-catalog/**",
+    "crates/isor-cli/**",
+    "crates/isor-engine/**",
+    "crates/isor-harness/**",
+    "crates/isor-plugin-bridge/**",
+    "crates/isor-plugin-host/**",
+    "crates/isor-score/**",
+    "crates/isor-session/**",
+]
+forbidden_prefixes = [
+    "gpui::",
+    "isor_chat_ui::",
+    "isor_mixer_ui::",
+    "isor_timeline_ui::",
+    "isor_ui_kit::",
+    "isor_workspace::",
+    "isor_app::",
+]
+severity = "p0"
+reason = "Tier `backend` architectural boundary (forbidden internal tiers: ui, glue; forbidden external crates: gpui)"
+provenance = "AGENTS.md#section-1"
+
+[[radar.forbidden_imports]]
+rule_id = "RADAR-CST-UI-IMPORTS"
+path_patterns = [
+    "crates/*-ui/**",
+    "crates/*-workspace/**",
+    "crates/isor-chat-ui/**",
+    "crates/isor-mixer-ui/**",
+    "crates/isor-timeline-ui/**",
+    "crates/isor-ui-kit/**",
+    "crates/isor-workspace/**",
+]
+forbidden_prefixes = [
+    "cpal::",
+    "midir::",
+    "clack_host::",
+    "vst3::",
+    "rusqlite::",
+    "isor_analysis::",
+    "isor_catalog::",
+    "isor_cli::",
+    "isor_engine::",
+    "isor_harness::",
+    "isor_plugin_bridge::",
+    "isor_plugin_host::",
+    "isor_score::",
+    "isor_session::",
+    "isor_app::",
+]
+severity = "p0"
+reason = "Tier `ui` architectural boundary (forbidden internal tiers: backend, glue; forbidden external crates: cpal, midir, clack-host, vst3, rusqlite)"
+provenance = "AGENTS.md#section-1"
+
+[[radar.forbidden_imports]]
+rule_id = "RADAR-LAYER-INVERSION"
+path_patterns = [
+    "crates/*-ui/**",
+    "crates/*-workspace/**",
+]
+forbidden_prefixes = [
+    "cpal::",
+    "midir::",
+    "clack_host::",
+    "vst3::",
+    "rusqlite::",
+    "isor_engine::",
+    "isor_session::",
+    "isor_plugin_host::",
+    "isor_plugin_bridge::",
 ]
 severity = "p0"
 reason = "UI layer must communicate with backend exclusively through protocol DTOs/traits"
 provenance = "AGENTS.md#section-1"
 
 [[radar.cargo_boundaries]]
-rule_id = "RADAR-DAG-UI-NO-BACKEND"
-from_tiers = ["ui"]
-forbidden_crates = ["cpal", "midir", "clack-host", "vst3", "rusqlite"]
-forbidden_tiers = ["backend"]
+rule_id = "RADAR-DAG-SHARED-BOUNDARY"
+from_tiers = ["shared"]
+forbidden_crates = [
+    "gpui",
+    "cpal",
+    "midir",
+    "clack-host",
+    "vst3",
+    "rusqlite",
+    "tokio",
+]
+forbidden_tiers = [
+    "backend",
+    "ui",
+    "glue",
+]
 severity = "p0"
-reason = "UI crates cannot depend on audio/DB/plugin crates or backend workspace crates"
+reason = "Tier `shared` architectural boundary (forbidden internal tiers: backend, ui, glue; forbidden external crates: gpui, cpal, midir, clack-host, vst3, rusqlite, tokio)"
 provenance = "AGENTS.md#section-1"
 
 [[radar.cargo_boundaries]]
-rule_id = "RADAR-DAG-BACKEND-NO-GPUI"
-from_tiers = ["backend", "shared"]
+rule_id = "RADAR-DAG-BACKEND-BOUNDARY"
+from_tiers = ["backend"]
 forbidden_crates = ["gpui"]
-forbidden_tiers = ["ui"]
+forbidden_tiers = [
+    "ui",
+    "glue",
+]
 severity = "p0"
-reason = "Backend and shared crates must remain 100% decoupled from GPUI and UI crates"
+reason = "Tier `backend` architectural boundary (forbidden internal tiers: ui, glue; forbidden external crates: gpui)"
 provenance = "AGENTS.md#section-1"
+
+[[radar.cargo_boundaries]]
+rule_id = "RADAR-DAG-UI-BOUNDARY"
+from_tiers = ["ui"]
+forbidden_crates = [
+    "cpal",
+    "midir",
+    "clack-host",
+    "vst3",
+    "rusqlite",
+]
+forbidden_tiers = [
+    "backend",
+    "glue",
+]
+severity = "p0"
+reason = "Tier `ui` architectural boundary (forbidden internal tiers: backend, glue; forbidden external crates: cpal, midir, clack-host, vst3, rusqlite)"
+provenance = "AGENTS.md#section-1"
+
+[[verification_gates]]
+id = "repo-gate"
+command = [
+    "bash",
+    "scripts/repo-gate.sh",
+]
+scope = "stage"
+timeout_secs = 120
+provenance = "scripts/repo-gate.sh"
 
 [budgets]
 model_context_tokens = 200000
 capsule_soft_lines = 400
 audit_shard_diff_lines = 1800
-audit_shard_rendered_lines = 2000
+audit_shard_rendered_lines = 1980
 capsule_token_ratio_bps = 300
 shard_token_ratio_bps = 1200
+min_rto_ms = 15000
+max_rto_ms = 600000
+initial_rto_ms = 90000
+spawn_overhead_ms = 12000
+pod_max_tool_calls = 250
+pod_max_bytes_written = 16777216
+slo_min_tool_adherence_bps = 8500
+slo_max_error_rate_bps = 1000
+slo_congestion_error_rate_bps = 1500
 
 [workflow]
 require_shift_left_rfc = true
@@ -118,7 +323,11 @@ branch_template = "orca/{run_id}"
 merge_strategy = "squash"
 require_human_gate = true
 require_ci_green = true
-protected_branches = ["main", "master", "release/*"]
+protected_branches = [
+    "main",
+    "master",
+    "release/*",
+]
 attach_verification_dossier = true
 stacked_branches_for_goal = true
 
@@ -143,7 +352,15 @@ enforce_oracle_secrecy = true
 enforce_irreversible_human_gate = true
 enforce_domain_tier_disjointness = true
 enforce_surface_completeness = true
-check_intent_driven_hygiene = true
-required_roles = ["lead", "core", "backend", "frontend", "audit", "ops"]
+required_roles = [
+    "lead",
+    "core",
+    "backend",
+    "frontend",
+    "audit",
+    "ops",
+]
 soul_advisory_lines = 40
 skill_advisory_lines = 70
+check_intent_driven_hygiene = true
+forbidden_pack_terms = []

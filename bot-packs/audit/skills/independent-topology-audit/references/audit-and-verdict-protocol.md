@@ -1,6 +1,15 @@
 # Audit & Verdict Protocol Reference (`@audit`)
 
-## 0. Shift-Left RFC Seam Check & Risk-Weighted Audit Plan
+## 0. Independent Canonical Spec IR Completeness Audit (Clark-Wilson SoD)
+When `RunFsm` is in `policy_syncing`:
+- Cross-check `.orca/spec.ir.toml` against `.orca/state/policy-facts.json` and raw normative docs (`AGENTS.md`, `docs/*.md`, `scripts/*.sh`).
+- Verify every workspace crate is mapped to a tier (`Q3 == 0`), every `P0` forbidden dependency & RT zone invariant is captured with `provenance`, every repo gate script is wired under `[[verification_gates]]`, and any contradiction between raw docs is surfaced in `[[conflicts]]`.
+- Verify TCB compilation reports `Q4 == 0` and zero unexpected `security_downgrades`:
+```bash
+orca-kernel policy compile --repo . --dossier-out .orca/state/policy-dossier.md
+```
+
+## 1. Shift-Left RFC Seam Check & Risk-Weighted Audit Plan
 ```bash
 # Shift-Left RFC Seam Check BEFORE parallel domain implementation
 orca-kernel audit-plan \

@@ -1,0 +1,127 @@
+# Canonical Spec IR (Schema v1 — Single Source of Truth) for `isor-studio`
+#
+# Compiled deterministically (0 LLM) by `orca-kernel policy compile`:
+#   orca-kernel policy compile --repo <path/to/isor-studio> \
+#     --spec examples/isor-studio.spec.ir.toml \
+#     --out examples/isor-studio.policy.toml
+
+schema_version = 1
+
+[meta]
+project_name = "isor-studio"
+ecosystem = "rust"
+raw_sources = [
+  "AGENTS.md",
+  "docs/02-SYSTEM-ARCHITECTURE.md",
+  "docs/05-ARCHITECTURE-ROADMAP.md",
+  "scripts/repo-gate.sh",
+]
+
+[[tiers]]
+id = "shared"
+owner_role = "core"
+crates = ["isor-core", "isor-protocol"]
+crate_patterns = ["*-core", "*-protocol"]
+paths = ["Cargo.toml", "AGENTS.md", "docs/**"]
+allowed_internal_tiers = ["shared"]
+forbidden_external_crates = ["gpui", "cpal", "midir", "clack-host", "vst3", "rusqlite", "tokio"]
+forbidden_internal_tiers = ["backend", "ui", "glue"]
+provenance = "AGENTS.md#section-1"
+
+[[tiers]]
+id = "backend"
+owner_role = "backend"
+crates = [
+  "isor-session",
+  "isor-score",
+  "isor-engine",
+  "isor-plugin-host",
+  "isor-plugin-bridge",
+  "isor-catalog",
+  "isor-analysis",
+  "isor-harness",
+  "isor-cli",
+]
+allowed_internal_tiers = ["shared", "backend"]
+forbidden_external_crates = ["gpui"]
+forbidden_internal_tiers = ["ui", "glue"]
+provenance = "AGENTS.md#section-1"
+
+[[tiers]]
+id = "ui"
+owner_role = "frontend"
+crates = [
+  "isor-ui-kit",
+  "isor-timeline-ui",
+  "isor-mixer-ui",
+  "isor-chat-ui",
+  "isor-workspace",
+]
+crate_patterns = ["*-ui", "*-ui-kit", "*-workspace"]
+paths = ["crates/*-ui/**", "crates/*-workspace/**"]
+allowed_internal_tiers = ["shared", "ui"]
+forbidden_external_crates = ["cpal", "midir", "clack-host", "vst3", "rusqlite"]
+forbidden_internal_tiers = ["backend", "glue"]
+provenance = "AGENTS.md#section-1"
+
+[[tiers]]
+id = "glue"
+owner_role = "core"
+crates = ["isor-app"]
+crate_patterns = ["*-app"]
+paths = ["crates/*-app/**"]
+allowed_internal_tiers = ["shared", "backend", "ui"]
+provenance = "AGENTS.md#section-1"
+
+[[invariants]]
+kind = "entrypoint_limit"
+id = "INV-THIN-MAIN"
+path_pattern = "crates/isor-app/src/main.rs"
+max_lines = 150
+severity = "p1"
+reason = "thin binary glue entrypoint must stay concise with zero business/DSP logic"
+provenance = "AGENTS.md#section-1"
+
+[[invariants]]
+kind = "realtime_zone"
+id = "INV-RT-AUDIO"
+path_patterns = [
+  "crates/isor-engine/src/rt/**",
+  "crates/isor-plugin-bridge/src/rt/**",
+  "**/src/rt/**",
+]
+reason = "Hard real-time CoreAudio callback threads forbid heap allocations, blocking locks, and syscalls"
+provenance = "AGENTS.md#section-2"
+
+[[invariants]]
+kind = "cst_rule"
+id = "RADAR-LAYER-INVERSION"
+path_patterns = ["crates/*-ui/**", "crates/*-workspace/**"]
+forbidden_prefixes = [
+  "cpal::",
+  "midir::",
+  "clack_host::",
+  "vst3::",
+  "rusqlite::",
+  "isor_engine::",
+  "isor_session::",
+  "isor_plugin_host::",
+  "isor_plugin_bridge::",
+]
+severity = "p0"
+reason = "UI layer must communicate with backend exclusively through protocol DTOs/traits"
+provenance = "AGENTS.md#section-1"
+
+[[verification_gates]]
+id = "repo-gate"
+command = ["bash", "scripts/repo-gate.sh"]
+scope = "stage"
+timeout_secs = 120
+provenance = "scripts/repo-gate.sh"
+
+[governance]
+protected_branches = ["main", "master", "release/*"]
+delivery_mode = "local_branch"
+require_human_gate = true
+required_roles = ["lead", "core", "backend", "frontend", "audit", "ops"]
+held_out_prefixes = ["held_out_tests"]

@@ -6,13 +6,12 @@ orca-kernel --ledger .orca/state/kernel.sqlite verify-ledger
 orca-kernel --ledger .orca/state/kernel.sqlite recover
 ```
 
-## 2. Policy-as-Data & 5-Axiom Bot-Pack Governance
+## 2. Out-of-Band Policy Governance & 5-Axiom Bot-Pack Health
 ```bash
-orca-kernel schema policy --example
-orca-kernel policy init --repo . --preset neutral
-orca-kernel validate-packs --dir ~/.orca/bots
-# Optional repo-specific policy axiom check:
-orca-kernel --policy .orca/policy.toml validate-packs --dir ~/.orca/bots
+orca-kernel policy readiness --repo .
+orca-kernel validate-packs --dir ~/.orca/kernel/packs
+orca-kernel sync-bots
+orca-kernel doctor --repo . --format text
 ```
 
 ## 3. OTel GenAI SLO Scorecard & Slot Hygiene
@@ -46,11 +45,19 @@ orca-kernel \
   calibrate --repo . --domain llm-default --apply --out .orca/state/calibration.json
 ```
 
-## 5. Policy Drift Lock, Local/GitHub Delivery Saga & 3-Tier Lease GC
+## 5. 1-Click Policy Ratification, Shadow Restore, Delivery Saga & 3-Tier Lease GC
 ```bash
-# Stamp and verify cryptographic policy lockfile (`.orca/policy.lock`)
+# Publish 1-page Policy Dossier onto native `needs-you` Owner approval card
+orca-kernel --ledger .orca/state/kernel.sqlite --run-id <run-id> \
+  adapter orca publish-gate --item <item-id> --dossier .orca/state/policy-dossier.md \
+  --question "Approve & lock canonical policy?"
+
+# After Owner clicks Approve: lock policy, update `.git/info/exclude`, and mirror shadow backup
 orca-kernel policy lock --repo .
 orca-kernel policy check --repo .
+
+# Disaster recovery after accidental `git clean -fdx`
+orca-kernel policy restore --repo .
 
 # Local-first reversible delivery onto an isolated branch with Crypto Trailers & PR Verification Dossier
 orca-kernel --ledger .orca/state/kernel.sqlite --run-id <run-id> \
