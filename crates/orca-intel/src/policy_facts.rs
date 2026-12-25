@@ -4,11 +4,14 @@ use std::path::Path;
 use std::process::Command;
 
 use orca_types::{
-    CargoWorkspaceLintFacts, EntrypointFact, GitRemoteFact, OrcaResult, RustWorkspaceFacts,
-    SpecDocumentFact, WorkspaceDagSnapshot, sha256_str,
+    CargoWorkspaceLintFacts, DEFAULT_REPO_POLICY_TOML, EntrypointFact, GitRemoteFact, OrcaResult,
+    RustWorkspaceFacts, SpecDocumentFact, WorkspaceDagSnapshot, resolve_git_common_dir, sha256_str,
 };
 
 use crate::dag::WorkspaceDag;
+
+/// Maximum number of Markdown headings extracted per normative document into `policy-facts.json`.
+const MAX_DOC_HEADINGS: usize = 25;
 
 /// Computes a deterministic SHA-256 fingerprint of a Cargo workspace's member topology.
 pub fn compute_workspace_members_sha256(dag: &WorkspaceDagSnapshot) -> String {
@@ -87,6 +90,7 @@ pub fn extract_rust_workspace_facts(repo: &Path) -> OrcaResult<RustWorkspaceFact
 
     let normative_docs = discover_normative_sources(repo);
     let git_remotes = discover_git_remotes(repo);
+    let git_excluded_orca = check_git_excluded_orca(repo);
 
     Ok(RustWorkspaceFacts {
         workspace_root: dag.workspace_root.clone(),
@@ -101,6 +105,7 @@ pub fn extract_rust_workspace_facts(repo: &Path) -> OrcaResult<RustWorkspaceFact
         critical_paths_detected: critical_paths.into_iter().collect(),
         normative_docs,
         git_remotes,
+        git_excluded_orca,
     })
 }
 
@@ -252,12 +257,55 @@ fn discover_normative_sources(repo: &Path) -> Vec<SpecDocumentFact> {
 
 fn read_spec_fact(rel_path: &str, abs_path: &Path, kind: &str) -> Option<SpecDocumentFact> {
     let raw = fs::read_to_string(abs_path).ok()?;
+    let headings = if kind == "normative_doc" {
+        extract_markdown_headings(&raw, MAX_DOC_HEADINGS)
+    } else {
+        Vec::new()
+    };
     Some(SpecDocumentFact {
         rel_path: rel_path.to_string(),
         sha256: sha256_str(&raw),
         line_count: raw.lines().count(),
         kind: kind.to_string(),
+        headings,
     })
+}
+
+fn extract_markdown_headings(markdown: &str, max_headings: usize) -> Vec<String> {
+    let mut headings = Vec::new();
+    let mut in_code_fence = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            continue;
+        }
+        let is_h1_to_h3 = trimmed.starts_with("# ")
+            || trimmed.starts_with("## ")
+            || trimmed.starts_with("### ");
+        if is_h1_to_h3 {
+            headings.push(trimmed.to_string());
+            if headings.len() >= max_headings {
+                break;
+            }
+        }
+    }
+    headings
+}
+
+fn check_git_excluded_orca(repo: &Path) -> bool {
+    if resolve_git_common_dir(repo).is_none() {
+        return false;
+    }
+    Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["check-ignore", "-q", "--no-index", DEFAULT_REPO_POLICY_TOML])
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn discover_git_remotes(repo: &Path) -> Vec<GitRemoteFact> {

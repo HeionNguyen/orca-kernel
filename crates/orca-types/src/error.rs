@@ -6,6 +6,9 @@ pub enum OrcaError {
     #[error("validation error: {0}")]
     Validation(String),
 
+    #[error("policy violation: {0}")]
+    PolicyViolation(String),
+
     #[error("capability violation: {0}")]
     CapabilityViolation(String),
 

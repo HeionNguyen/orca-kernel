@@ -51,11 +51,30 @@ fn run_git(repo: &Path, args: &[&str]) -> OrcaResult<String> {
 fn v070_p3_gate_1_mealy_run_fsm_full_lifecycle_and_illegal_transition_rejection() -> OrcaResult<()>
 {
     let tmp = TempDir::new()?;
+    let kernel_home = tmp.path().join("kernel-home");
     let repo = tmp.path().join("repo");
-    fs::create_dir_all(repo.join(".orca"))?;
+    fs::create_dir_all(repo.join("src"))?;
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname = \"fsm-demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    fs::write(repo.join("src/lib.rs"), "pub fn demo() -> u32 { 1 }\n")?;
     let ledger = tmp.path().join("kernel.sqlite");
     let repo_s = repo.display().to_string();
     let ledger_s = ledger.display().to_string();
+    let kh_s = kernel_home.display().to_string();
+
+    // Initialize & lock policy so RunFsm takes the `ReadyLocked` fast-path.
+    let (ok_init, _, err_init) = run_orca_with_env(
+        &["policy", "init", "--repo", &repo_s, "--preset", "rust-multi-tier"],
+        &[("ORCA_KERNEL_HOME", &kh_s)],
+    )?;
+    assert!(ok_init, "policy init failed: {err_init}");
+    let (ok_lock, _, err_lock) = run_orca_with_env(
+        &["policy", "lock", "--repo", &repo_s],
+        &[("ORCA_KERNEL_HOME", &kh_s)],
+    )?;
+    assert!(ok_lock, "policy lock failed: {err_lock}");
 
     // 1. Start RunFsm -> Idle directive suggests bootstrap (`dag`, `index`, `run advance --state bootstrapped`).
     let (ok, out, err) = run_orca(&[

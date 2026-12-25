@@ -2,8 +2,8 @@ use std::path::Path;
 
 use orca_types::{
     CapabilityArchetype, DEFAULT_SCHEDULER_DOMAIN, DEFAULT_STATE_DIR, DeliveryMode,
-    NextActionDirective, NextActionKind, OrcaError, OrcaResult, RunFsmRecord, RunFsmState,
-    WorkspacePolicy, now_epoch_ms,
+    NextActionDirective, NextActionKind, OrcaError, OrcaResult, PolicyReadinessReport,
+    PolicyReadinessState, RunFsmRecord, RunFsmState, WorkspacePolicy, now_epoch_ms,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
@@ -33,13 +33,16 @@ pub fn is_legal_transition(
     if from == to {
         return matches!(
             from,
-            RunFsmState::ContractCompiled
+            RunFsmState::PolicySyncing
+                | RunFsmState::ContractCompiled
                 | RunFsmState::WaveDispatched
                 | RunFsmState::PausedForHuman
         );
     }
     match (from, to) {
+        (RunFsmState::Idle, RunFsmState::PolicySyncing) => true,
         (RunFsmState::Idle, RunFsmState::Bootstrapped) => true,
+        (RunFsmState::PolicySyncing, RunFsmState::Bootstrapped) => true,
         (RunFsmState::Bootstrapped, RunFsmState::ContractCompiled) => true,
         (RunFsmState::ContractCompiled, RunFsmState::RfcVerified) => true,
         (RunFsmState::ContractCompiled, RunFsmState::WaveDispatched) => !require_shift_left_rfc,
@@ -52,7 +55,8 @@ pub fn is_legal_transition(
         (RunFsmState::QuotientFix, RunFsmState::WaveDispatched) => true,
         (RunFsmState::Admitted, RunFsmState::Delivered) => true,
         (RunFsmState::Delivered, RunFsmState::Cleaned) => true,
-        (RunFsmState::PausedForHuman, RunFsmState::Bootstrapped)
+        (RunFsmState::PausedForHuman, RunFsmState::PolicySyncing)
+        | (RunFsmState::PausedForHuman, RunFsmState::Bootstrapped)
         | (RunFsmState::PausedForHuman, RunFsmState::ContractCompiled)
         | (RunFsmState::PausedForHuman, RunFsmState::RfcVerified)
         | (RunFsmState::PausedForHuman, RunFsmState::WaveDispatched)
@@ -64,13 +68,15 @@ pub fn is_legal_transition(
 }
 
 /// Pure deterministic Mealy output function $\lambda(s)$ computing the single next valid action
-/// from durable `RunFsmRecord` + active `WorkspacePolicy` (role names resolved declaratively from policy).
+/// from durable `RunFsmRecord` + active `WorkspacePolicy` + optional `PolicyReadinessReport`
+/// (role names resolved declaratively from policy).
 pub fn compute_next_action(
     record: &RunFsmRecord,
     repo: &Path,
     ledger: &Path,
     policy: &WorkspacePolicy,
     drift_warning: Option<String>,
+    readiness: Option<&PolicyReadinessReport>,
 ) -> NextActionDirective {
     let repo_s = repo.display().to_string();
     let ledger_s = ledger.display().to_string();
@@ -86,6 +92,18 @@ pub fn compute_next_action(
     let mut context_refs = policy.sources.normative_docs.clone();
     if let Some(cp) = &record.contract_path {
         context_refs.push(cp.clone());
+    }
+    if let Some(rd) = readiness {
+        if let Some(fp) = &rd.facts_path
+            && !context_refs.contains(fp)
+        {
+            context_refs.push(fp.clone());
+        }
+        for src in &rd.raw_sources {
+            if !context_refs.contains(src) {
+                context_refs.push(src.clone());
+            }
+        }
     }
 
     let make = |action_kind: NextActionKind,
@@ -103,9 +121,76 @@ pub fn compute_next_action(
         context_refs: context_refs.clone(),
         postcondition,
         policy_drift_warning: drift_warning.clone(),
+        policy_readiness: readiness.cloned(),
     };
 
     match record.state {
+        RunFsmState::PolicySyncing => {
+            let project_name = if policy.project_name != "workspace" {
+                policy.project_name.clone()
+            } else {
+                repo.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty() && s != "." && s != "..")
+                    .unwrap_or_else(|| "workspace".to_string())
+            };
+            let dossier_rel = format!("{state_dir}/policy-dossier.md");
+            let ready_for_gate = readiness
+                .is_some_and(|r| r.state == PolicyReadinessState::Unlocked)
+                && repo.join(&dossier_rel).is_file();
+
+            if ready_for_gate {
+                make(
+                    NextActionKind::BootstrapPolicy,
+                    Some(CapabilityArchetype::ReliabilitySteward),
+                    reliability,
+                    vec![
+                        format!(
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} adapter orca publish-gate --item <ITEM_ID> --dossier {dossier_rel} --question \"Approve & lock canonical policy for {project_name}?\""
+                        ),
+                        format!(
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --repo {repo_s} --state paused_for_human"
+                        ),
+                        format!("orca-kernel policy lock --repo {repo_s}"),
+                        format!(
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --repo {repo_s} --state bootstrapped"
+                        ),
+                    ],
+                    "1-Click Owner approval card published via `needs-you`, policy locked (`ready_locked`), and RunFsm advanced to `bootstrapped`."
+                        .to_string(),
+                )
+            } else {
+                let facts_ref = readiness
+                    .and_then(|r| r.facts_path.as_deref())
+                    .unwrap_or(".orca/state/policy-facts.json");
+                make(
+                    NextActionKind::BootstrapPolicy,
+                    Some(CapabilityArchetype::ContractSteward),
+                    "core",
+                    vec![
+                        format!(
+                            "# 1. @core: inspect `{facts_ref}` + raw_sources and author `.orca/spec.ir.toml` (include `[[conflicts]]` if raw docs disagree)"
+                        ),
+                        "# 2. @audit: cross-check `.orca/spec.ir.toml` completeness against raw normative docs (Clark-Wilson SoD)".to_string(),
+                        format!(
+                            "orca-kernel policy compile --repo {repo_s} --dossier-out {dossier_rel}"
+                        ),
+                        format!(
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} adapter orca publish-gate --item <ITEM_ID> --dossier {dossier_rel} --question \"Approve & lock canonical policy for {project_name}?\""
+                        ),
+                        format!(
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --repo {repo_s} --state paused_for_human"
+                        ),
+                        format!("orca-kernel policy lock --repo {repo_s}"),
+                        format!(
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --repo {repo_s} --state bootstrapped"
+                        ),
+                    ],
+                    "Canonical Spec IR authored (`@core`), completeness-audited (`@audit`), compiled with Q4=0/Q3=0 (`policy compile`), ratified by Owner (`needs-you`), locked (`policy lock`), and RunFsm advanced to `bootstrapped`."
+                        .to_string(),
+                )
+            }
+        }
         RunFsmState::Idle => make(
             NextActionKind::RunKernelCommand,
             Some(CapabilityArchetype::Controller),
@@ -116,7 +201,7 @@ pub fn compute_next_action(
                     "orca-kernel --ledger {ledger_s} --run-id {run_id} index --repo {repo_s} --db {state_dir}/base.facts.db"
                 ),
                 format!(
-                    "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --state bootstrapped"
+                    "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --repo {repo_s} --state bootstrapped"
                 ),
             ],
             "Workspace DAG verified acyclic, symbol index fresh, and RunFsm advanced to `bootstrapped`."

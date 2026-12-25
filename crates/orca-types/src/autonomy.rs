@@ -3,12 +3,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::capability::CapabilityArchetype;
 use crate::error::OrcaError;
+use crate::spec_ir::PolicyReadinessReport;
 
 /// Deterministic Mealy Run State Machine states persisted in `kernel.sqlite` (`run_fsm`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunFsmState {
     Idle,
+    PolicySyncing,
     Bootstrapped,
     ContractCompiled,
     RfcVerified,
@@ -27,6 +29,7 @@ impl RunFsmState {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Idle => "idle",
+            Self::PolicySyncing => "policy_syncing",
             Self::Bootstrapped => "bootstrapped",
             Self::ContractCompiled => "contract_compiled",
             Self::RfcVerified => "rfc_verified",
@@ -45,6 +48,7 @@ impl RunFsmState {
     pub fn parse_str(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "idle" => Some(Self::Idle),
+            "policy_syncing" => Some(Self::PolicySyncing),
             "bootstrapped" => Some(Self::Bootstrapped),
             "contract_compiled" => Some(Self::ContractCompiled),
             "rfc_verified" => Some(Self::RfcVerified),
@@ -66,6 +70,7 @@ impl RunFsmState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NextActionKind {
+    BootstrapPolicy,
     RunKernelCommand,
     DispatchRole,
     AwaitBarrier,
@@ -105,6 +110,8 @@ pub struct NextActionDirective {
     pub postcondition: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_drift_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_readiness: Option<PolicyReadinessReport>,
 }
 
 /// Idempotent Delivery Saga lifecycle state persisted in `kernel.sqlite` (`delivery_sagas`).

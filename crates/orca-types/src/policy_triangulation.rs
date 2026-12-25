@@ -35,6 +35,9 @@ pub struct SpecDocumentFact {
     pub line_count: usize,
     /// Classification: `"normative_doc"`, `"gate_script"`, or `"ci_workflow"`.
     pub kind: String,
+    /// Top Markdown section headings (`#` / `##` / `###`, capped at 25) extracted for targeted reading.
+    #[serde(default)]
+    pub headings: Vec<String>,
 }
 
 /// Discovered Git remote configuration (read-only metadata).
@@ -60,6 +63,9 @@ pub struct RustWorkspaceFacts {
     pub critical_paths_detected: Vec<String>,
     pub normative_docs: Vec<SpecDocumentFact>,
     pub git_remotes: Vec<GitRemoteFact>,
+    /// `true` iff `.orca/` is currently excluded from Git tracking (via `.git/info/exclude` or `.gitignore`).
+    #[serde(default)]
+    pub git_excluded_orca: bool,
 }
 
 /// Formal 4-Quadrant Epistemic Reconciliation Classification ($\mathcal{R} \bowtie \mathcal{S}$).
