@@ -3,6 +3,7 @@ pub mod airlock;
 pub mod formal;
 pub mod oracles;
 pub mod planner;
+pub mod policy_compiler;
 pub mod policy_reconcile;
 pub mod radar;
 pub mod reducer;
@@ -19,6 +20,11 @@ pub use formal::{
 };
 pub use oracles::{TierToolProbe, probe_advanced_oracle_tools, run_diff_scoped_mutation_test};
 pub use planner::{build_audit_execution_plan, check_rfc_seams};
+pub use policy_compiler::{
+    CompiledPolicyBundle, SecurityDowngradeFinding, assess_policy_readiness,
+    compile_spec_ir_to_policy, detect_security_downgrades, render_canonical_spec_markdown,
+    render_policy_dossier_markdown,
+};
 pub use policy_reconcile::{
     build_policy_lockfile, check_policy_drift, reconcile_policy_against_rust_facts,
 };

@@ -18,6 +18,7 @@ impl WorkspacePolicy {
             sources: SourcesPolicy::default(),
             topology: TopologyPolicy::default(),
             radar: RadarPolicy::default(),
+            verification_gates: Vec::new(),
             budgets: BudgetPolicy::default(),
             workflow: WorkflowPolicy::default(),
             delivery: DeliveryPolicy::default(),
@@ -121,6 +122,7 @@ impl WorkspacePolicy {
                 check_hardcoded_secrets: true,
                 check_wildcard_arms: true,
             },
+            verification_gates: Vec::new(),
             budgets: BudgetPolicy::default(),
             pack_axioms: PackAxiomPolicy {
                 required_roles: vec![

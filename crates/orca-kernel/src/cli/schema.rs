@@ -1,7 +1,7 @@
 use orca_kernel::botpacks::BotPackManifest;
 use orca_types::{
-    AssuranceReceipt, AuditFinding, ContractIR, DeliveryEvidence, GoalRunRecord, InTotoLink,
-    OrcaError, OrcaResult, PolicyReconcileReport, RustWorkspaceFacts, ShardVerdict,
+    AssuranceReceipt, AuditFinding, CanonicalSpecIR, ContractIR, DeliveryEvidence, GoalRunRecord,
+    InTotoLink, OrcaError, OrcaResult, PolicyReconcileReport, RustWorkspaceFacts, ShardVerdict,
     WorkspacePolicy,
 };
 use schemars::schema_for;
@@ -98,6 +98,10 @@ pub fn emit_schema(kind: &str, include_example: bool) -> OrcaResult<serde_json::
             serde_json::to_value(schema_for!(WorkspacePolicy))?,
             serde_json::to_value(WorkspacePolicy::rust_multi_tier_starter("example-workspace"))?,
         ),
+        "spec-ir" => (
+            serde_json::to_value(schema_for!(CanonicalSpecIR))?,
+            serde_json::to_value(CanonicalSpecIR::example())?,
+        ),
         "delivery-evidence" => (
             serde_json::to_value(schema_for!(DeliveryEvidence))?,
             serde_json::json!({
@@ -124,7 +128,7 @@ pub fn emit_schema(kind: &str, include_example: bool) -> OrcaResult<serde_json::
         ),
         other => {
             return Err(OrcaError::Validation(format!(
-                "unknown schema kind '{other}': expected contract|verdicts|findings|receipts|assurance-receipt|role|policy|delivery-evidence|facts|reconcile|goal"
+                "unknown schema kind '{other}': expected contract|verdicts|findings|receipts|assurance-receipt|role|policy|spec-ir|delivery-evidence|facts|reconcile|goal"
             )));
         }
     };

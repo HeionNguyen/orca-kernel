@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{OrcaError, OrcaResult};
+use crate::spec_ir::SpecVerificationGate;
 
 pub use governance::{
     BudgetPolicy, DeliveryMode, DeliveryPolicy, GcPolicy, GoalPolicy, MergeStrategy,
@@ -42,6 +43,8 @@ struct RawWorkspacePolicy {
     #[serde(default)]
     radar: RadarPolicy,
     #[serde(default)]
+    verification_gates: Vec<SpecVerificationGate>,
+    #[serde(default)]
     budgets: BudgetPolicy,
     #[serde(default)]
     workflow: WorkflowPolicy,
@@ -69,6 +72,8 @@ pub struct WorkspacePolicy {
     pub sources: SourcesPolicy,
     pub topology: TopologyPolicy,
     pub radar: RadarPolicy,
+    #[serde(default)]
+    pub verification_gates: Vec<SpecVerificationGate>,
     pub budgets: BudgetPolicy,
     #[serde(default)]
     pub workflow: WorkflowPolicy,
@@ -147,6 +152,14 @@ impl TryFrom<RawWorkspacePolicy> for WorkspacePolicy {
                 ));
             }
         }
+        for gate in &raw.verification_gates {
+            if gate.id.trim().is_empty() || gate.command.is_empty() || gate.timeout_secs == 0 {
+                return Err(OrcaError::Validation(
+                    "policy verification_gates require non-empty id, command, and timeout_secs > 0"
+                        .to_string(),
+                ));
+            }
+        }
         if raw.budgets.model_context_tokens == 0
             || raw.budgets.capsule_soft_lines == 0
             || raw.budgets.audit_shard_diff_lines == 0
@@ -191,6 +204,7 @@ impl TryFrom<RawWorkspacePolicy> for WorkspacePolicy {
             sources: raw.sources,
             topology: raw.topology,
             radar: raw.radar,
+            verification_gates: raw.verification_gates,
             budgets: raw.budgets,
             workflow: raw.workflow,
             delivery: raw.delivery,

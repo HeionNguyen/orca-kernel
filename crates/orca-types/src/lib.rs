@@ -9,6 +9,7 @@ pub mod intel;
 pub mod policy;
 pub mod policy_triangulation;
 pub mod receipt;
+pub mod spec_ir;
 pub mod telemetry;
 pub mod workspace;
 
@@ -64,6 +65,11 @@ pub use receipt::{
     AdmissionVerdict, AssuranceReceipt, ConfinementTier, InTotoLink, MutationSummary,
     ObligationProof, OracleEvidence, OracleTier, OracleVisibility, ProvisionMethod, RadarClass,
     RadarFinding,
+};
+pub use spec_ir::{
+    CanonicalSpecIR, PolicyReadinessReport, PolicyReadinessState, SPEC_IR_SCHEMA_VERSION,
+    SpecConflict, SpecGovernance, SpecInvariant, SpecMeta, SpecTier, SpecVerificationGate,
+    VerificationGateScope,
 };
 pub use telemetry::{CalibrationProfile, OtelSpan, RunScorecard, SloStatus};
 pub use workspace::{

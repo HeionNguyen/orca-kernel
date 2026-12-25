@@ -3,14 +3,17 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use orca_intel::extract_rust_workspace_facts;
 use orca_kernel::{
-    backup_policy_bundle, default_policy_cache_root, restore_policy_bundle,
+    backup_policy_bundle, default_policy_cache_root, has_policy_shadow_backup,
+    restore_policy_bundle,
 };
 use orca_types::{
-    DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, OrcaError, OrcaResult, WorkspacePolicy,
+    CanonicalSpecIR, DEFAULT_REPO_CANONICAL_MD, DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML,
+    DEFAULT_REPO_SPEC_IR_TOML, DEFAULT_STATE_DIR, OrcaError, OrcaResult, WorkspacePolicy,
     ensure_git_info_exclude_orca, resolve_main_repo_root,
 };
 use orca_verify::{
-    build_policy_lockfile, check_policy_drift, reconcile_policy_against_rust_facts,
+    assess_policy_readiness, build_policy_lockfile, check_policy_drift, compile_spec_ir_to_policy,
+    reconcile_policy_against_rust_facts,
 };
 
 use crate::cli::schema::handle_schema;
@@ -31,10 +34,38 @@ pub enum PolicyCommands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Print Draft 2020-12 JSON Schema (and optional example) for `.orca/policy.toml`.
+    /// Print Draft 2020-12 JSON Schema (and optional example) for `.orca/policy.toml` or `.orca/spec.ir.toml`.
     Schema {
+        /// Emit the `CanonicalSpecIR` (`.orca/spec.ir.toml`) schema instead of `.orca/policy.toml`.
+        #[arg(long, default_value_t = false)]
+        spec_ir: bool,
         #[arg(long, default_value_t = false)]
         example: bool,
+    },
+    /// Fast deterministic readiness check (`ready_locked`, `missing_policy`, `unconfigured_scaffold`, `unlocked`, `drifted`).
+    Readiness {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Write extracted ground-truth facts to `<main_repo>/.orca/state/policy-facts.json` and ensure `.orca/` is git-excluded.
+        #[arg(long, default_value_t = false)]
+        write_facts: bool,
+    },
+    /// Deterministically compile `.orca/spec.ir.toml` + live Rust facts (0 LLM) into `.orca/policy.toml`, `.orca/SPEC-CANONICAL.md`, and `.orca/state/policy-dossier.md`.
+    Compile {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Input Canonical Spec IR path (defaults to `<main_repo>/.orca/spec.ir.toml`).
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        /// Compiled policy output path (defaults to `<main_repo>/.orca/policy.toml`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Read-only canonical Markdown output path (defaults to `<main_repo>/.orca/SPEC-CANONICAL.md`).
+        #[arg(long)]
+        canonical_md_out: Option<PathBuf>,
+        /// 1-page ratification dossier output path (defaults to `<main_repo>/.orca/state/policy-dossier.md`).
+        #[arg(long)]
+        dossier_out: Option<PathBuf>,
     },
     /// Deterministically extract Rust compiler & workspace ground-truth facts (`cargo metadata`, `[workspace.lints]`, entrypoints, normative docs, git remotes).
     ExtractFacts {
@@ -58,7 +89,7 @@ pub enum PolicyCommands {
         #[arg(long)]
         lock_out: Option<PathBuf>,
     },
-    /// Continuous Drift Gate: verify `.orca/policy.lock` against live `policy.toml`, `Cargo.toml`, workspace members, and `AGENTS.md`/`docs/*`.
+    /// Continuous Drift Gate: verify `.orca/policy.lock` against live `policy.toml`, `.orca/spec.ir.toml`, `Cargo.toml`, workspace members, and `AGENTS.md`/`docs/*`.
     Check {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -140,7 +171,93 @@ pub fn handle_policy(action: PolicyCommands, explicit_policy: Option<&Path>) -> 
             println!("{}", serde_json::to_string_pretty(&summary)?);
             Ok(())
         }
-        PolicyCommands::Schema { example } => handle_schema("policy", example),
+        PolicyCommands::Schema { spec_ir, example } => {
+            handle_schema(if spec_ir { "spec-ir" } else { "policy" }, example)
+        }
+        PolicyCommands::Readiness { repo, write_facts } => {
+            let main_repo = resolve_main_repo_root(&repo);
+            let has_backup = has_policy_shadow_backup(&main_repo, None);
+            let mut report = assess_policy_readiness(&main_repo, has_backup)?;
+            if write_facts {
+                let excluded_now = ensure_git_info_exclude_orca(&main_repo)?;
+                if excluded_now {
+                    report.git_excluded = true;
+                }
+                let facts = extract_rust_workspace_facts(&main_repo)?;
+                let facts_path = main_repo.join(DEFAULT_STATE_DIR).join("policy-facts.json");
+                write_file_creating_parents(&facts_path, serde_json::to_string_pretty(&facts)?)?;
+                report.facts_path = Some(facts_path.display().to_string());
+                report.raw_sources = facts
+                    .normative_docs
+                    .into_iter()
+                    .map(|d| d.rel_path)
+                    .collect();
+            }
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
+        PolicyCommands::Compile {
+            repo,
+            spec,
+            out,
+            canonical_md_out,
+            dossier_out,
+        } => {
+            let main_repo = resolve_main_repo_root(&repo);
+            let spec_path = spec.unwrap_or_else(|| main_repo.join(DEFAULT_REPO_SPEC_IR_TOML));
+            let out_path = out.unwrap_or_else(|| main_repo.join(DEFAULT_REPO_POLICY_TOML));
+            let canonical_path =
+                canonical_md_out.unwrap_or_else(|| main_repo.join(DEFAULT_REPO_CANONICAL_MD));
+            let dossier_path = dossier_out
+                .unwrap_or_else(|| main_repo.join(DEFAULT_STATE_DIR).join("policy-dossier.md"));
+
+            let spec_ir = CanonicalSpecIR::load_from_path(&spec_path)?;
+            let facts = extract_rust_workspace_facts(&main_repo)?;
+            let previous_policy = if out_path.is_file() {
+                WorkspacePolicy::load_from_path(&out_path).ok()
+            } else {
+                None
+            };
+
+            let bundle =
+                compile_spec_ir_to_policy(&main_repo, &spec_ir, &facts, previous_policy.as_ref())?;
+            let _ = ensure_git_info_exclude_orca(&main_repo)?;
+            write_file_creating_parents(&dossier_path, &bundle.dossier_markdown)?;
+
+            if bundle.reconcile.ratifiable {
+                write_file_creating_parents(&out_path, bundle.policy.to_toml_string()?)?;
+                write_file_creating_parents(&canonical_path, &bundle.canonical_markdown)?;
+            }
+
+            let summary = serde_json::json!({
+                "spec_path": spec_path.display().to_string(),
+                "spec_ir_sha256": bundle.spec_ir_sha256,
+                "policy_out": out_path.display().to_string(),
+                "canonical_md_out": canonical_path.display().to_string(),
+                "dossier_out": dossier_path.display().to_string(),
+                "written": bundle.reconcile.ratifiable,
+                "ratifiable": bundle.reconcile.ratifiable,
+                "security_downgrades": bundle.security_downgrades,
+                "reconcile": bundle.reconcile,
+                "compiled_counts": {
+                    "topology_rules": bundle.policy.topology.rules.len(),
+                    "cargo_boundaries": bundle.policy.radar.cargo_boundaries.len(),
+                    "forbidden_imports": bundle.policy.radar.forbidden_imports.len(),
+                    "entrypoint_limits": bundle.policy.radar.entrypoint_limits.len(),
+                    "verification_gates": bundle.policy.verification_gates.len(),
+                }
+            });
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+
+            if !bundle.reconcile.ratifiable {
+                return Err(OrcaError::Verification(format!(
+                    "policy compile blocked: {} Q4 HardConflict(s) must be resolved (see {})",
+                    bundle.reconcile.hard_conflict_count,
+                    dossier_path.display()
+                )));
+            }
+            Ok(())
+        }
         PolicyCommands::ExtractFacts { repo, out } => {
             let main_repo = resolve_main_repo_root(&repo);
             let facts = extract_rust_workspace_facts(&main_repo)?;

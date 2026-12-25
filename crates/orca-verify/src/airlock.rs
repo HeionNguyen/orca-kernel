@@ -9,8 +9,8 @@ use orca_substrate::{
 use orca_types::{
     AdmissionVerdict, AssuranceReceipt, AuditFinding, ConfinementTier, ContractIR,
     DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, DEFAULT_STATE_DIR, FindingSeverity,
-    InTotoLink, MutationSummary, OracleEvidence, OrcaError, OrcaResult, RadarFinding,
-    StageContract, WorkspacePolicy, now_epoch_ms,
+    InTotoLink, MutationSummary, OracleEvidence, OracleSpec, OrcaError, OrcaResult, RadarFinding,
+    StageContract, VerificationGateScope, WorkspacePolicy, now_epoch_ms,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -294,6 +294,50 @@ async fn run_slot_verification(
         oracle_results.push(ev);
     }
 
+    // Step 5B: Execute stage-scoped declarative `policy.verification_gates` (e.g. `./scripts/repo-gate.sh`) inside TCB CoW Slot.
+    let mut gate_failures = 0usize;
+    for gate in &req.policy.verification_gates {
+        if gate.scope != VerificationGateScope::Stage {
+            continue;
+        }
+        let synthetic_oracle = OracleSpec {
+            oracle_id: format!("gate:{}", gate.id),
+            command: gate.command.clone(),
+            timeout_secs: gate.timeout_secs,
+            is_held_out: true,
+        };
+        let (ev, tier) = runner
+            .run_oracle(
+                slot,
+                &synthetic_oracle,
+                &stage.frame.write_footprint,
+                held_out_prefixes,
+            )
+            .await?;
+        confinement_tier = tier;
+        if !ev.passed {
+            gate_failures += 1;
+            let msg = format!(
+                "policy verification gate '{}' failed with exit_code={}",
+                gate.id, ev.exit_code
+            );
+            rejection_reasons.push(msg.clone());
+            audit_findings.push(AuditFinding {
+                finding_id: format!("airlock-gate-{}", gate.id),
+                severity: FindingSeverity::P0,
+                stage_id: stage.stage_id.clone(),
+                rel_path: gate
+                    .provenance
+                    .clone()
+                    .unwrap_or_else(|| ".".to_string()),
+                symbol_hint: None,
+                obligation_id: Some(ev.oracle_id.clone()),
+                description: msg,
+            });
+        }
+        oracle_results.push(ev);
+    }
+
     // Optional Tier B+ Diff-Scoped Mutation Testing inside the TCB CoW Slot (never dirties worker worktree!).
     let mut mutation_summary: Option<MutationSummary> = None;
     if req.run_mutation {
@@ -381,7 +425,8 @@ async fn run_slot_verification(
         oracle_results.clone(),
     )?;
 
-    let total_blocking = u32::try_from(policy_drift_blocking + radar_blocking_count).unwrap_or(u32::MAX);
+    let total_blocking = u32::try_from(policy_drift_blocking + radar_blocking_count + gate_failures)
+        .unwrap_or(u32::MAX);
     let link = mint_in_toto_link(
         format!("tcb-airlock:{}", stage.stage_id),
         req.run_id.clone(),
@@ -401,6 +446,8 @@ async fn run_slot_verification(
         candidate_receipt.verdict
     } else if link.verdict != AdmissionVerdict::Admitted {
         link.verdict
+    } else if gate_failures > 0 {
+        AdmissionVerdict::RejectedHeldOutFailed
     } else if total_blocking > 0 {
         AdmissionVerdict::RejectedOracleFailed
     } else {

@@ -4,10 +4,11 @@ use std::path::Path;
 
 use orca_intel::{WorkspaceDag, compute_workspace_members_sha256};
 use orca_types::{
-    OrcaError, OrcaResult, PolicyDriftFinding, PolicyDriftReport, PolicyLockSummary,
-    PolicyLockfile, PolicyReconcileReport, RadarClass, RadarPolicy, ReconcileItem,
-    ReconcileQuadrant, RustWorkspaceFacts, WorkspacePolicy, collect_rs_files, glob_match,
-    now_epoch_ms, sha256_str,
+    DEFAULT_HELD_OUT_PREFIX, DEFAULT_REPO_SPEC_IR_TOML, DeliveryMode, OrcaError, OrcaResult,
+    PolicyDriftFinding, PolicyDriftReport, PolicyLockSummary, PolicyLockfile,
+    PolicyReconcileReport, RadarClass, RadarPolicy, ReconcileItem, ReconcileQuadrant,
+    RustWorkspaceFacts, WorkspacePolicy, collect_rs_files, glob_match, now_epoch_ms,
+    path_is_within, sha256_str,
 };
 
 use crate::radar::{scan_cargo_dag_boundaries, scan_workspace_paths};
@@ -72,20 +73,29 @@ pub fn reconcile_policy_against_rust_facts(
                 ),
                 remediation: String::new(),
             });
-        } else if !policy.topology.rules.is_empty() {
+        } else if !policy.topology.rules.is_empty() || facts.dag.nodes.len() > 1 {
             items.push(ReconcileItem {
                 quadrant: ReconcileQuadrant::UncoveredReality,
                 category: "topology".to_string(),
                 subject: node.name.clone(),
                 rule_id: None,
                 provenance: None,
-                detail: format!(
-                    "live workspace crate `{}` (`{}`) fell through to default_tier `{}` without an explicit topology rule",
-                    node.name, node.root_rel, policy.topology.default_tier
-                ),
+                detail: if policy.topology.rules.is_empty() {
+                    format!(
+                        "live workspace crate `{}` (`{}`) has no explicit topology rule (unconfigured neutral scaffold on {}-crate workspace)",
+                        node.name,
+                        node.root_rel,
+                        facts.dag.nodes.len()
+                    )
+                } else {
+                    format!(
+                        "live workspace crate `{}` (`{}`) fell through to default_tier `{}` without an explicit topology rule",
+                        node.name, node.root_rel, policy.topology.default_tier
+                    )
+                },
                 remediation: format!(
-                    "Add an explicit [[topology.rules]] entry covering `{}` (or document it under default_tier `{}`)",
-                    node.name, policy.topology.default_tier
+                    "Add an explicit [[topology.rules]] entry (or [[tiers]] in .orca/spec.ir.toml) covering `{}`",
+                    node.name
                 ),
             });
         }
@@ -422,6 +432,9 @@ pub fn reconcile_policy_against_rust_facts(
         }
     }
 
+    // 7. TCB Policy Floor Invariants (D5): unbypassable security floor blocking self-policy weakening (`Q4 HardConflict`).
+    check_tcb_policy_floor_invariants(repo, policy, facts, &mut items);
+
     let verified_count = items
         .iter()
         .filter(|i| i.quadrant == ReconcileQuadrant::Verified)
@@ -456,6 +469,225 @@ pub fn reconcile_policy_against_rust_facts(
     })
 }
 
+fn check_tcb_policy_floor_invariants(
+    repo: &Path,
+    policy: &WorkspacePolicy,
+    facts: &RustWorkspaceFacts,
+    items: &mut Vec<ReconcileItem>,
+) {
+    // Floor 1: All 5 formal pack axioms MUST stay enabled (Clark-Wilson SoD, Oracle Secrecy, Human Gate, Disjointness, Surface Completeness).
+    let disabled_axioms: Vec<&str> = [
+        (
+            !policy.pack_axioms.enforce_clark_wilson_sod,
+            "enforce_clark_wilson_sod",
+        ),
+        (
+            !policy.pack_axioms.enforce_oracle_secrecy,
+            "enforce_oracle_secrecy",
+        ),
+        (
+            !policy.pack_axioms.enforce_irreversible_human_gate,
+            "enforce_irreversible_human_gate",
+        ),
+        (
+            !policy.pack_axioms.enforce_domain_tier_disjointness,
+            "enforce_domain_tier_disjointness",
+        ),
+        (
+            !policy.pack_axioms.enforce_surface_completeness,
+            "enforce_surface_completeness",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(disabled, name)| disabled.then_some(name))
+    .collect();
+    if !disabled_axioms.is_empty() {
+        items.push(ReconcileItem {
+            quadrant: ReconcileQuadrant::HardConflict,
+            category: "policy_floor".to_string(),
+            subject: "pack_axioms".to_string(),
+            rule_id: Some("FLOOR-PACK-AXIOMS".to_string()),
+            provenance: None,
+            detail: format!(
+                "TCB policy floor violation: cannot disable mandatory CS/OCap pack axiom(s): {}",
+                disabled_axioms.join(", ")
+            ),
+            remediation: "Keep all 5 pack_axioms.enforce_* invariants enabled (`true`)".to_string(),
+        });
+    }
+
+    // Floor 2: `delivery.protected_branches` MUST be non-empty and guard `delivery.base_branch` (plus any Git remote default branch).
+    let base_branch = policy.delivery.base_branch.as_str();
+    let covers_branch = |branch: &str| {
+        policy
+            .delivery
+            .protected_branches
+            .iter()
+            .any(|pat| pat == branch || glob_match(pat, branch))
+    };
+    if policy.delivery.protected_branches.is_empty() || !covers_branch(base_branch) {
+        items.push(ReconcileItem {
+            quadrant: ReconcileQuadrant::HardConflict,
+            category: "policy_floor".to_string(),
+            subject: "delivery.protected_branches".to_string(),
+            rule_id: Some("FLOOR-PROTECTED-BRANCHES".to_string()),
+            provenance: None,
+            detail: format!(
+                "TCB policy floor violation: delivery.protected_branches {:?} must be non-empty and protect base_branch `{base_branch}`",
+                policy.delivery.protected_branches
+            ),
+            remediation: format!(
+                "Include `{base_branch}` in delivery.protected_branches (or governance.protected_branches in spec.ir.toml)"
+            ),
+        });
+    } else {
+        for remote in &facts.git_remotes {
+            if let Some(ref def_branch) = remote.default_branch
+                && !covers_branch(def_branch)
+            {
+                items.push(ReconcileItem {
+                    quadrant: ReconcileQuadrant::HardConflict,
+                    category: "policy_floor".to_string(),
+                    subject: format!("delivery.protected_branches:{def_branch}"),
+                    rule_id: Some("FLOOR-PROTECTED-BRANCHES".to_string()),
+                    provenance: None,
+                    detail: format!(
+                        "TCB policy floor violation: remote `{}` default branch `{def_branch}` is not guarded by delivery.protected_branches {:?}",
+                        remote.remote_name, policy.delivery.protected_branches
+                    ),
+                    remediation: format!(
+                        "Add `{def_branch}` to delivery.protected_branches"
+                    ),
+                });
+            }
+        }
+    }
+
+    // Floor 3: `topology.held_out_prefixes` MUST be non-empty and MUST cover `held_out_tests` when present in repo.
+    let has_non_empty_held_out = policy
+        .topology
+        .held_out_prefixes
+        .iter()
+        .any(|p| !p.trim().is_empty());
+    let repo_has_default_held_out = repo.join(DEFAULT_HELD_OUT_PREFIX).is_dir();
+    let covers_default_held_out = policy.topology.held_out_prefixes.iter().any(|p| {
+        let trimmed = p.trim().trim_end_matches('/');
+        trimmed == DEFAULT_HELD_OUT_PREFIX
+            || path_is_within(DEFAULT_HELD_OUT_PREFIX, trimmed)
+    });
+    if !has_non_empty_held_out || (repo_has_default_held_out && !covers_default_held_out) {
+        items.push(ReconcileItem {
+            quadrant: ReconcileQuadrant::HardConflict,
+            category: "policy_floor".to_string(),
+            subject: "topology.held_out_prefixes".to_string(),
+            rule_id: Some("FLOOR-HELD-OUT-PREFIXES".to_string()),
+            provenance: None,
+            detail: format!(
+                "TCB policy floor violation: topology.held_out_prefixes {:?} cannot be empty or drop `{DEFAULT_HELD_OUT_PREFIX}`",
+                policy.topology.held_out_prefixes
+            ),
+            remediation: format!(
+                "Preserve `{DEFAULT_HELD_OUT_PREFIX}` in topology.held_out_prefixes (governance.held_out_prefixes)"
+            ),
+        });
+    }
+
+    // Floor 4: Every `owner_role` in `topology.rules` MUST belong to the declared role roster (rejects invalid placeholder roles like `"domain"`).
+    if !policy.pack_axioms.required_roles.is_empty() {
+        let valid_roles: BTreeSet<&str> = policy
+            .pack_axioms
+            .required_roles
+            .iter()
+            .map(String::as_str)
+            .collect();
+        for rule in &policy.topology.rules {
+            if !valid_roles.contains(rule.owner_role.as_str()) {
+                items.push(ReconcileItem {
+                    quadrant: ReconcileQuadrant::HardConflict,
+                    category: "policy_floor".to_string(),
+                    subject: format!("tier:{}:owner_role", rule.tier_tag),
+                    rule_id: Some("FLOOR-OWNER-ROLE".to_string()),
+                    provenance: rule.provenance.clone(),
+                    detail: format!(
+                        "TCB policy floor violation: tier `{}` assigns owner_role `{}` which is not in pack_axioms.required_roles {:?}",
+                        rule.tier_tag, rule.owner_role, policy.pack_axioms.required_roles
+                    ),
+                    remediation: format!(
+                        "Map tier `{}` owner_role to a valid role from {:?}",
+                        rule.tier_tag, policy.pack_axioms.required_roles
+                    ),
+                });
+            }
+        }
+        if !policy.topology.rules.is_empty()
+            && !valid_roles.contains(policy.topology.default_owner.as_str())
+        {
+            items.push(ReconcileItem {
+                quadrant: ReconcileQuadrant::HardConflict,
+                category: "policy_floor".to_string(),
+                subject: "topology.default_owner".to_string(),
+                rule_id: Some("FLOOR-OWNER-ROLE".to_string()),
+                provenance: None,
+                detail: format!(
+                    "TCB policy floor violation: topology.default_owner `{}` is not in pack_axioms.required_roles {:?}",
+                    policy.topology.default_owner, policy.pack_axioms.required_roles
+                ),
+                remediation: format!(
+                    "Set topology.default_owner to one of {:?}",
+                    policy.pack_axioms.required_roles
+                ),
+            });
+        }
+    } else {
+        for rule in &policy.topology.rules {
+            if rule.owner_role == "domain" {
+                items.push(ReconcileItem {
+                    quadrant: ReconcileQuadrant::HardConflict,
+                    category: "policy_floor".to_string(),
+                    subject: format!("tier:{}:owner_role", rule.tier_tag),
+                    rule_id: Some("FLOOR-OWNER-ROLE".to_string()),
+                    provenance: rule.provenance.clone(),
+                    detail: format!(
+                        "TCB policy floor violation: tier `{}` uses unconfigured placeholder owner_role `domain`",
+                        rule.tier_tag
+                    ),
+                    remediation: "Assign an explicit execution/control role (e.g. `core`, `backend`, `frontend`)".to_string(),
+                });
+            }
+        }
+    }
+
+    // Floor 5: Hardcoded secret scanning MUST stay enabled.
+    if !policy.radar.check_hardcoded_secrets {
+        items.push(ReconcileItem {
+            quadrant: ReconcileQuadrant::HardConflict,
+            category: "policy_floor".to_string(),
+            subject: "radar.check_hardcoded_secrets".to_string(),
+            rule_id: Some("FLOOR-HARDCODED-SECRETS".to_string()),
+            provenance: None,
+            detail: "TCB policy floor violation: radar.check_hardcoded_secrets cannot be disabled"
+                .to_string(),
+            remediation: "Set radar.check_hardcoded_secrets = true".to_string(),
+        });
+    }
+
+    // Floor 6: Remote publishing modes (`pr_review` / `pr_auto_merge`) MUST keep Axiom 3 human gate enabled.
+    if policy.delivery.mode != DeliveryMode::LocalBranch && !policy.delivery.require_human_gate {
+        items.push(ReconcileItem {
+            quadrant: ReconcileQuadrant::HardConflict,
+            category: "policy_floor".to_string(),
+            subject: "delivery.require_human_gate".to_string(),
+            rule_id: Some("FLOOR-HUMAN-GATE".to_string()),
+            provenance: None,
+            detail: format!(
+                "TCB policy floor violation: remote delivery mode `{:?}` cannot disable delivery.require_human_gate (Axiom 3)",
+                policy.delivery.mode
+            ),
+            remediation: "Set delivery.require_human_gate = true".to_string(),
+        });
+    }
+}
+
 /// Stamps a deterministic cryptographic `.orca/policy.lock` after verifying `report.ratifiable == true`.
 pub fn build_policy_lockfile(
     repo: &Path,
@@ -476,6 +708,13 @@ pub fn build_policy_lockfile(
         .strip_prefix(repo)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| policy_path.display().to_string());
+
+    let spec_ir_abs = repo.join(DEFAULT_REPO_SPEC_IR_TOML);
+    let spec_ir_sha256 = if spec_ir_abs.is_file() {
+        Some(sha256_str(&fs::read_to_string(&spec_ir_abs)?))
+    } else {
+        None
+    };
 
     let mut spec_sources_sha256: BTreeMap<String, String> = BTreeMap::new();
     let mut tracked_paths: BTreeSet<String> = policy
@@ -502,6 +741,7 @@ pub fn build_policy_lockfile(
         schema_version: 1,
         policy_path: policy_rel,
         policy_sha256: report.policy_sha256.clone(),
+        spec_ir_sha256,
         workspace_members_sha256: facts.workspace_members_sha256.clone(),
         cargo_toml_sha256: facts.cargo_toml_sha256.clone(),
         spec_sources_sha256,
@@ -517,7 +757,7 @@ pub fn build_policy_lockfile(
 }
 
 /// Continuous Drift Gate (`orca-kernel policy check`): verifies `.orca/policy.lock` against live
-/// `policy.toml`, `Cargo.toml`, workspace crate membership, and tracked normative docs (`AGENTS.md` / `docs/`).
+/// `policy.toml`, `.orca/spec.ir.toml`, `Cargo.toml`, workspace crate membership, and tracked normative docs (`AGENTS.md` / `docs/`).
 pub fn check_policy_drift(
     repo: &Path,
     policy_path: &Path,
@@ -553,7 +793,7 @@ pub fn check_policy_drift(
                 target: policy_path.display().to_string(),
                 expected_sha256: Some(lock.policy_sha256.clone()),
                 actual_sha256: Some(live_pol_sha),
-                detail: "policy manifest changed since last `policy lock`; re-run `policy reconcile` & `policy lock`".to_string(),
+                detail: "policy manifest changed since last `policy lock`; re-run `policy compile` & `policy lock`".to_string(),
             });
         }
     } else {
@@ -564,6 +804,43 @@ pub fn check_policy_drift(
             actual_sha256: None,
             detail: "policy manifest referenced by lockfile is missing".to_string(),
         });
+    }
+
+    // 1b. Check `.orca/spec.ir.toml` hash (Single Source of Truth drift detection).
+    let spec_ir_abs = repo.join(DEFAULT_REPO_SPEC_IR_TOML);
+    match (&lock.spec_ir_sha256, spec_ir_abs.is_file()) {
+        (Some(expected_ir_sha), true) => {
+            let live_ir_sha = sha256_str(&fs::read_to_string(&spec_ir_abs)?);
+            if &live_ir_sha != expected_ir_sha {
+                findings.push(PolicyDriftFinding {
+                    kind: "spec_ir_modified".to_string(),
+                    target: DEFAULT_REPO_SPEC_IR_TOML.to_string(),
+                    expected_sha256: Some(expected_ir_sha.clone()),
+                    actual_sha256: Some(live_ir_sha),
+                    detail: "`.orca/spec.ir.toml` changed since last `policy lock`; re-run `orca-kernel policy compile` & `policy lock`".to_string(),
+                });
+            }
+        }
+        (Some(expected_ir_sha), false) => {
+            findings.push(PolicyDriftFinding {
+                kind: "spec_ir_missing".to_string(),
+                target: DEFAULT_REPO_SPEC_IR_TOML.to_string(),
+                expected_sha256: Some(expected_ir_sha.clone()),
+                actual_sha256: None,
+                detail: "`.orca/spec.ir.toml` tracked by `.orca/policy.lock` is missing".to_string(),
+            });
+        }
+        (None, true) => {
+            let live_ir_sha = sha256_str(&fs::read_to_string(&spec_ir_abs)?);
+            findings.push(PolicyDriftFinding {
+                kind: "spec_ir_untracked".to_string(),
+                target: DEFAULT_REPO_SPEC_IR_TOML.to_string(),
+                expected_sha256: None,
+                actual_sha256: Some(live_ir_sha),
+                detail: "`.orca/spec.ir.toml` exists on disk but is not locked in `.orca/policy.lock`; run `orca-kernel policy compile` & `policy lock`".to_string(),
+            });
+        }
+        (None, false) => {}
     }
 
     // 2. Check root Cargo.toml hash & workspace member set.

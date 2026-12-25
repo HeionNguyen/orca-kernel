@@ -124,6 +124,8 @@ pub struct PolicyLockfile {
     pub schema_version: u32,
     pub policy_path: String,
     pub policy_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_ir_sha256: Option<String>,
     pub workspace_members_sha256: String,
     pub cargo_toml_sha256: Option<String>,
     pub spec_sources_sha256: BTreeMap<String, String>,
