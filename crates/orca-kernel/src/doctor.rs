@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
+use orca_intel::WorkspaceDag;
 use orca_types::{
     DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, OrcaResult, WorkspacePolicy,
+    resolve_git_common_dir, resolve_main_repo_root,
 };
 use orca_verify::check_policy_drift;
 use schemars::JsonSchema;
@@ -517,24 +520,59 @@ fn check_control_bots_sync(packs_dir: &Path, orca_bots_dir: &Path) -> DoctorChec
     }
 }
 
+fn git_path_is_ignored(repo: &Path, rel_path: &str) -> Option<bool> {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["check-ignore", "-q", "--no-index", rel_path])
+        .status()
+        .ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
+fn git_tracked_orca_files(repo: &Path) -> Option<Vec<String>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["ls-files", "--", ".orca"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let files = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    Some(files)
+}
+
 fn check_repo_hygiene(repo_opt: Option<&Path>) -> DoctorCheckResult {
+    let title = "Repository policy & git exclusion hygiene".to_string();
     let Some(repo) = repo_opt else {
         return DoctorCheckResult {
             id: "repo_hygiene".to_string(),
-            title: "Repository policy & .gitignore hygiene".to_string(),
+            title,
             status: DoctorCheckStatus::Skip,
             detail: "no --repo specified".to_string(),
             remediation: None,
         };
     };
 
-    let policy_path = repo.join(DEFAULT_REPO_POLICY_TOML);
-    let lock_path = repo.join(DEFAULT_REPO_POLICY_LOCK);
-    let git_entry = repo.join(".git");
-    if !git_entry.exists() && !policy_path.is_file() {
+    let main_repo = resolve_main_repo_root(repo);
+    let common_git_dir = resolve_git_common_dir(repo);
+    let policy_path = main_repo.join(DEFAULT_REPO_POLICY_TOML);
+    let lock_path = main_repo.join(DEFAULT_REPO_POLICY_LOCK);
+    if common_git_dir.is_none() && !policy_path.is_file() {
         return DoctorCheckResult {
             id: "repo_hygiene".to_string(),
-            title: "Repository policy & .gitignore hygiene".to_string(),
+            title,
             status: DoctorCheckStatus::Skip,
             detail: format!("{} is not a git repo or policy workspace", repo.display()),
             remediation: None,
@@ -546,99 +584,93 @@ fn check_repo_hygiene(repo_opt: Option<&Path>) -> DoctorCheckResult {
 
     if !policy_path.is_file() {
         warnings.push(format!("missing {}", DEFAULT_REPO_POLICY_TOML));
-    } else if !lock_path.is_file() {
-        warnings.push(format!("missing {} (policy drift lock not initialized)", DEFAULT_REPO_POLICY_LOCK));
     } else {
-        match check_policy_drift(repo, &policy_path, &lock_path) {
-            Ok(drift) if !drift.fresh => {
-                errors.push(format!(
-                    "policy drift detected ({} finding(s)) against {}",
-                    drift.findings.len(),
-                    DEFAULT_REPO_POLICY_LOCK
-                ));
+        match WorkspacePolicy::load_from_path(&policy_path) {
+            Ok(policy) => {
+                if policy.topology.rules.is_empty()
+                    && let Ok(dag) = WorkspaceDag::load_from_cargo_metadata(&main_repo)
+                    && dag.nodes.len() > 1
+                {
+                    warnings.push(format!(
+                        "policy is an unconfigured neutral scaffold on a {}-crate workspace (topology.rules is empty)",
+                        dag.nodes.len()
+                    ));
+                }
             }
-            Ok(_) => {}
-            Err(e) => errors.push(format!("policy drift check failed: {e}")),
+            Err(e) => errors.push(format!("invalid {}: {e}", DEFAULT_REPO_POLICY_TOML)),
+        }
+
+        if !lock_path.is_file() {
+            warnings.push(format!(
+                "missing {} (policy drift lock not initialized)",
+                DEFAULT_REPO_POLICY_LOCK
+            ));
+        } else {
+            match check_policy_drift(&main_repo, &policy_path, &lock_path) {
+                Ok(drift) if !drift.fresh => {
+                    errors.push(format!(
+                        "policy drift detected ({} finding(s)) against {}",
+                        drift.findings.len(),
+                        DEFAULT_REPO_POLICY_LOCK
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => errors.push(format!("policy drift check failed: {e}")),
+            }
         }
     }
 
-    let gitignore_path = repo.join(".gitignore");
-    match fs::read_to_string(&gitignore_path) {
-        Ok(gi) => {
-            let lines: Vec<&str> = gi
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .collect();
-            let ignores_state = lines.iter().any(|l| {
-                matches!(
-                    *l,
-                    ".orca/state" | ".orca/state/" | "/.orca/state" | "/.orca/state/"
-                )
-            });
-            let ignores_lease = lines.iter().any(|l| {
-                matches!(
-                    *l,
-                    ".orca/stage-lease.json" | "/.orca/stage-lease.json"
-                )
-            });
-            let ignores_all_orca = lines
-                .iter()
-                .any(|l| matches!(*l, ".orca" | ".orca/" | "/.orca" | "/.orca/"));
-            let ignores_policy = lines
-                .iter()
-                .any(|l| matches!(*l, ".orca/policy.toml" | "/.orca/policy.toml"));
-
-            if ignores_all_orca || ignores_policy {
-                errors.push(
-                    ".gitignore ignores `.orca/` or `.orca/policy.toml` (declarative policy MUST stay tracked)"
-                        .to_string(),
-                );
-            }
-            if !ignores_state {
-                warnings.push(".gitignore should ignore `.orca/state/`".to_string());
-            }
-            if !ignores_lease {
-                warnings.push(".gitignore should ignore `.orca/stage-lease.json`".to_string());
-            }
-        }
-        Err(_) => {
+    if common_git_dir.is_some() {
+        let policy_ignored = git_path_is_ignored(repo, DEFAULT_REPO_POLICY_TOML).unwrap_or(false);
+        let state_ignored =
+            git_path_is_ignored(repo, ".orca/state/kernel.sqlite").unwrap_or(false);
+        if !policy_ignored || !state_ignored {
             warnings.push(
-                "missing .gitignore (recommended to ignore `.orca/state/` and `.orca/stage-lease.json`)"
+                "`.orca/` is not git-ignored (run `orca-kernel policy lock --repo .` to add `.orca/` to `.git/info/exclude`, or add `.orca/` to `.gitignore`)"
                     .to_string(),
             );
+        }
+
+        if let Some(tracked) = git_tracked_orca_files(repo)
+            && !tracked.is_empty()
+        {
+            warnings.push(format!(
+                "{} tracked file(s) found under `.orca/` (e.g. `{}`); run `git rm --cached -r .orca` to keep `.orca/` out-of-band",
+                tracked.len(),
+                tracked[0]
+            ));
         }
     }
 
     if !errors.is_empty() {
         DoctorCheckResult {
             id: "repo_hygiene".to_string(),
-            title: "Repository policy & .gitignore hygiene".to_string(),
+            title,
             status: DoctorCheckStatus::Fail,
             detail: errors.join("; "),
             remediation: Some(
-                "Run `orca-kernel policy lock --repo .` and track `.orca/policy.toml` while ignoring `.orca/state/` + `.orca/stage-lease.json`"
+                "Run `orca-kernel policy lock --repo .` to reconcile, re-lock, and update `.git/info/exclude`"
                     .to_string(),
             ),
         }
     } else if !warnings.is_empty() {
         DoctorCheckResult {
             id: "repo_hygiene".to_string(),
-            title: "Repository policy & .gitignore hygiene".to_string(),
+            title,
             status: DoctorCheckStatus::Warn,
             detail: warnings.join("; "),
             remediation: Some(
-                "Add `.orca/state/` and `.orca/stage-lease.json` to `.gitignore`, and lock `.orca/policy.toml` via `orca-kernel policy lock`"
+                "Configure `.orca/policy.toml`, run `orca-kernel policy lock --repo .` (writes `.orca/` to `.git/info/exclude`), and keep `.orca/` untracked"
                     .to_string(),
             ),
         }
     } else {
         DoctorCheckResult {
             id: "repo_hygiene".to_string(),
-            title: "Repository policy & .gitignore hygiene".to_string(),
+            title,
             status: DoctorCheckStatus::Pass,
             detail: format!(
-                "{} matches {} and .gitignore hygiene verified",
+                "{} matches {} and out-of-band `.orca/` git exclusion verified",
                 DEFAULT_REPO_POLICY_TOML, DEFAULT_REPO_POLICY_LOCK
             ),
             remediation: None,

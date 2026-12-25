@@ -227,8 +227,9 @@ impl WorkspacePolicy {
 
     /// Resolves the active `WorkspacePolicy` in deterministic precedence order:
     /// 1. Explicit `--policy <path>` if provided.
-    /// 2. `<repo>/.orca/policy.toml` if present.
-    /// 3. Repo-agnostic `WorkspacePolicy::neutral_default()`.
+    /// 2. `<repo_root>/.orca/policy.toml` if present.
+    /// 3. `<main_repo>/.orca/policy.toml` when `repo_root` is inside a linked `git worktree`.
+    /// 4. Repo-agnostic `WorkspacePolicy::neutral_default()`.
     pub fn load_for_repo(
         repo_root: &Path,
         explicit_path: Option<&Path>,
@@ -239,6 +240,13 @@ impl WorkspacePolicy {
         let toml_path = repo_root.join(DEFAULT_REPO_POLICY_TOML);
         if toml_path.is_file() {
             return Ok((Self::load_from_path(&toml_path)?, Some(toml_path)));
+        }
+        let main_root = crate::workspace::resolve_main_repo_root(repo_root);
+        if main_root != repo_root {
+            let main_toml = main_root.join(DEFAULT_REPO_POLICY_TOML);
+            if main_toml.is_file() {
+                return Ok((Self::load_from_path(&main_toml)?, Some(main_toml)));
+            }
         }
         Ok((Self::neutral_default(), None))
     }

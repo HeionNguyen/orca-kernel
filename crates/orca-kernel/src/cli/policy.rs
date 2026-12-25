@@ -2,8 +2,12 @@ use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use orca_intel::extract_rust_workspace_facts;
+use orca_kernel::{
+    backup_policy_bundle, default_policy_cache_root, restore_policy_bundle,
+};
 use orca_types::{
     DEFAULT_REPO_POLICY_LOCK, DEFAULT_REPO_POLICY_TOML, OrcaError, OrcaResult, WorkspacePolicy,
+    ensure_git_info_exclude_orca, resolve_main_repo_root,
 };
 use orca_verify::{
     build_policy_lockfile, check_policy_drift, reconcile_policy_against_rust_facts,
@@ -23,7 +27,7 @@ pub enum PolicyCommands {
         preset: String,
         #[arg(long)]
         project_name: Option<String>,
-        /// Optional output path (defaults to `<repo>/.orca/policy.toml`).
+        /// Optional output path (defaults to `<main_repo>/.orca/policy.toml`).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -46,11 +50,11 @@ pub enum PolicyCommands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Reconcile and stamp a cryptographic `.orca/policy.lock` (refuses to lock if any `Q4 HardConflict` exists).
+    /// Reconcile and stamp a cryptographic `.orca/policy.lock` (refuses to lock if any `Q4 HardConflict` exists), ensure `.orca/` is excluded in `.git/info/exclude`, and mirror a shadow backup.
     Lock {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        /// Optional lockfile output path (defaults to `<repo>/.orca/policy.lock`).
+        /// Optional lockfile output path (defaults to `<main_repo>/.orca/policy.lock`).
         #[arg(long)]
         lock_out: Option<PathBuf>,
     },
@@ -58,9 +62,17 @@ pub enum PolicyCommands {
     Check {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        /// Optional lockfile path (defaults to `<repo>/.orca/policy.lock`).
+        /// Optional lockfile path (defaults to `<main_repo>/.orca/policy.lock`).
         #[arg(long)]
         lock: Option<PathBuf>,
+    },
+    /// Restore out-of-band `.orca/` governance files (`spec.ir.toml`, `policy.toml`, `policy.lock`, `SPEC-CANONICAL.md`) from the shadow backup cache after `git clean -fdx`.
+    Restore {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional shadow cache root override (defaults to `$ORCA_KERNEL_HOME/policy-cache` or `~/.orca/kernel/policy-cache`).
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
     },
 }
 
@@ -70,12 +82,14 @@ fn init_policy(
     project_name: Option<&str>,
     out: Option<&Path>,
 ) -> OrcaResult<serde_json::Value> {
+    let main_repo = resolve_main_repo_root(repo);
     let resolved_name = project_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| {
-            repo.file_name()
+            main_repo
+                .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .filter(|s| !s.is_empty() && s != "." && s != "..")
         })
@@ -97,8 +111,9 @@ fn init_policy(
 
     let target_path = out
         .map(PathBuf::from)
-        .unwrap_or_else(|| repo.join(DEFAULT_REPO_POLICY_TOML));
+        .unwrap_or_else(|| main_repo.join(DEFAULT_REPO_POLICY_TOML));
     write_file_creating_parents(&target_path, policy.to_toml_string()?)?;
+    let git_excluded_orca = ensure_git_info_exclude_orca(&main_repo)?;
 
     Ok(serde_json::json!({
         "out_path": target_path.display().to_string(),
@@ -109,6 +124,7 @@ fn init_policy(
         "entrypoint_limits": policy.radar.entrypoint_limits.len(),
         "forbidden_imports": policy.radar.forbidden_imports.len(),
         "required_roles": policy.pack_axioms.required_roles,
+        "git_excluded_orca": git_excluded_orca,
     }))
 }
 
@@ -126,7 +142,8 @@ pub fn handle_policy(action: PolicyCommands, explicit_policy: Option<&Path>) -> 
         }
         PolicyCommands::Schema { example } => handle_schema("policy", example),
         PolicyCommands::ExtractFacts { repo, out } => {
-            let facts = extract_rust_workspace_facts(&repo)?;
+            let main_repo = resolve_main_repo_root(&repo);
+            let facts = extract_rust_workspace_facts(&main_repo)?;
             let rendered = serde_json::to_string_pretty(&facts)?;
             if let Some(out_path) = out {
                 write_file_creating_parents(&out_path, &rendered)?;
@@ -135,10 +152,11 @@ pub fn handle_policy(action: PolicyCommands, explicit_policy: Option<&Path>) -> 
             Ok(())
         }
         PolicyCommands::Reconcile { repo, out } => {
-            let (pol, pol_src) = WorkspacePolicy::load_for_repo(&repo, explicit_policy)?;
-            let facts = extract_rust_workspace_facts(&repo)?;
+            let main_repo = resolve_main_repo_root(&repo);
+            let (pol, pol_src) = WorkspacePolicy::load_for_repo(&main_repo, explicit_policy)?;
+            let facts = extract_rust_workspace_facts(&main_repo)?;
             let report =
-                reconcile_policy_against_rust_facts(&repo, &pol, pol_src.as_deref(), &facts)?;
+                reconcile_policy_against_rust_facts(&main_repo, &pol, pol_src.as_deref(), &facts)?;
             let rendered = serde_json::to_string_pretty(&report)?;
             if let Some(out_path) = out {
                 write_file_creating_parents(&out_path, &rendered)?;
@@ -153,28 +171,36 @@ pub fn handle_policy(action: PolicyCommands, explicit_policy: Option<&Path>) -> 
             Ok(())
         }
         PolicyCommands::Lock { repo, lock_out } => {
-            let (pol, pol_src) = WorkspacePolicy::load_for_repo(&repo, explicit_policy)?;
+            let main_repo = resolve_main_repo_root(&repo);
+            let (pol, pol_src) = WorkspacePolicy::load_for_repo(&main_repo, explicit_policy)?;
             let policy_path = pol_src.ok_or_else(|| {
                 OrcaError::NotFound(format!(
                     "no policy manifest found at {} (pass --policy or create .orca/policy.toml first)",
-                    repo.join(DEFAULT_REPO_POLICY_TOML).display()
+                    main_repo.join(DEFAULT_REPO_POLICY_TOML).display()
                 ))
             })?;
-            let facts = extract_rust_workspace_facts(&repo)?;
+            let facts = extract_rust_workspace_facts(&main_repo)?;
             let report =
-                reconcile_policy_against_rust_facts(&repo, &pol, Some(&policy_path), &facts)?;
-            let lockfile = build_policy_lockfile(&repo, &pol, &policy_path, &facts, &report)?;
-            let target_lock = lock_out.unwrap_or_else(|| repo.join(DEFAULT_REPO_POLICY_LOCK));
+                reconcile_policy_against_rust_facts(&main_repo, &pol, Some(&policy_path), &facts)?;
+            let lockfile = build_policy_lockfile(&main_repo, &pol, &policy_path, &facts, &report)?;
+            let target_lock = lock_out.unwrap_or_else(|| main_repo.join(DEFAULT_REPO_POLICY_LOCK));
             let rendered = serde_json::to_string_pretty(&lockfile)?;
             write_file_creating_parents(&target_lock, &rendered)?;
+            let _ = ensure_git_info_exclude_orca(&main_repo)?;
+            if default_policy_cache_root().is_ok()
+                && main_repo.join(DEFAULT_REPO_POLICY_TOML).is_file()
+            {
+                let _ = backup_policy_bundle(&main_repo, None)?;
+            }
             println!("{rendered}");
             Ok(())
         }
         PolicyCommands::Check { repo, lock } => {
-            let (_pol, pol_src) = WorkspacePolicy::load_for_repo(&repo, explicit_policy)?;
-            let policy_path = pol_src.unwrap_or_else(|| repo.join(DEFAULT_REPO_POLICY_TOML));
-            let lock_path = lock.unwrap_or_else(|| repo.join(DEFAULT_REPO_POLICY_LOCK));
-            let report = check_policy_drift(&repo, &policy_path, &lock_path)?;
+            let main_repo = resolve_main_repo_root(&repo);
+            let (_pol, pol_src) = WorkspacePolicy::load_for_repo(&main_repo, explicit_policy)?;
+            let policy_path = pol_src.unwrap_or_else(|| main_repo.join(DEFAULT_REPO_POLICY_TOML));
+            let lock_path = lock.unwrap_or_else(|| main_repo.join(DEFAULT_REPO_POLICY_LOCK));
+            let report = check_policy_drift(&main_repo, &policy_path, &lock_path)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             if !report.fresh {
                 return Err(OrcaError::Verification(format!(
@@ -183,6 +209,11 @@ pub fn handle_policy(action: PolicyCommands, explicit_policy: Option<&Path>) -> 
                     lock_path.display()
                 )));
             }
+            Ok(())
+        }
+        PolicyCommands::Restore { repo, cache_dir } => {
+            let report = restore_policy_bundle(&repo, cache_dir.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }
     }

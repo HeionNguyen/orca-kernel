@@ -5,6 +5,7 @@ pub mod guards;
 pub mod mcp;
 pub mod mcp_autodiscover;
 pub mod otel;
+pub mod policy_cache;
 pub mod skills;
 pub mod stage_lease;
 pub mod sync_bots;
@@ -33,6 +34,11 @@ pub use mcp::{
 pub use mcp_autodiscover::{AutoDiscoverConfig, AutoDiscoverMcpHandler, ResolvedMcpContextKind};
 pub use otel::{
     OtelTraceWriter, compute_calibration_profile, compute_scorecard, read_otel_spans,
+};
+pub use policy_cache::{
+    POLICY_BUNDLE_REL_PATHS, POLICY_CACHE_DIR_NAME, PolicyBackupReport, PolicyRestoreReport,
+    backup_policy_bundle, default_policy_cache_root, has_policy_shadow_backup,
+    repo_policy_cache_dir, repo_policy_cache_key, restore_policy_bundle,
 };
 pub use skills::{
     SkillTopicInfo, WORKER_SKILL_MD, WORKER_UNIVERSAL_SKILL_DIR_NAME, WORKER_UNIVERSAL_STUB_MD,

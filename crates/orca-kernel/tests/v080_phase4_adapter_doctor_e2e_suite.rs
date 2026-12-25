@@ -173,7 +173,7 @@ fn setup_fake_kernel_home(kernel_home: &Path) -> OrcaResult<()> {
     Ok(())
 }
 
-fn init_phase4_git_repo(repo: &Path) -> OrcaResult<String> {
+fn init_phase4_git_repo(repo: &Path, kernel_home: &Path) -> OrcaResult<String> {
     fs::create_dir_all(repo.join("crates/a/src"))?;
     fs::create_dir_all(repo.join("crates/b/src"))?;
     fs::create_dir_all(repo.join("held_out_tests"))?;
@@ -196,18 +196,24 @@ fn init_phase4_git_repo(repo: &Path) -> OrcaResult<String> {
         repo.join("held_out_tests/check_a.sh"),
         "#!/bin/sh\ngrep -q '42' crates/a/src/lib.rs\n",
     )?;
-    fs::write(
-        repo.join(".gitignore"),
-        ".orca/state/\n.orca/stage-lease.json\ntarget/\n",
-    )?;
+    // Pure repo `.gitignore` without any `.orca/` noise (`.git/info/exclude` handles `.orca/`).
+    fs::write(repo.join(".gitignore"), "target/\n")?;
 
     git_cmd(repo, &["init", "-b", "main"])?;
     git_cmd(repo, &["config", "user.email", "test@orca-kernel.local"])?;
     git_cmd(repo, &["config", "user.name", "Orca Phase4 Test"])?;
 
-    // Initialize declarative policy + lockfile before initial commit.
+    // Initialize declarative multi-tier policy + lockfile (writes `.orca/` to `.git/info/exclude`).
     let init_pol = Command::new(orca_kernel_bin())
-        .args(["policy", "init", "--repo", &repo.to_string_lossy(), "--preset", "neutral"])
+        .env("ORCA_KERNEL_HOME", kernel_home)
+        .args([
+            "policy",
+            "init",
+            "--repo",
+            &repo.to_string_lossy(),
+            "--preset",
+            "rust-multi-tier",
+        ])
         .output()?;
     assert!(
         init_pol.status.success(),
@@ -215,6 +221,7 @@ fn init_phase4_git_repo(repo: &Path) -> OrcaResult<String> {
         String::from_utf8_lossy(&init_pol.stderr)
     );
     let lock_pol = Command::new(orca_kernel_bin())
+        .env("ORCA_KERNEL_HOME", kernel_home)
         .args(["policy", "lock", "--repo", &repo.to_string_lossy()])
         .output()?;
     assert!(
@@ -247,7 +254,7 @@ async fn phase4_full_lifecycle_e2e_with_mock_orca_cli_shim() -> OrcaResult<()> {
     setup_fake_orca_bots(&orca_bots_dir)?;
     write_fake_orca_user_data_mcp_config(&orca_user_data, false, true)?;
     let mock_orca = write_mock_orca_cli(&mock_bin_dir, &mock_log, true, true)?;
-    let base_sha = init_phase4_git_repo(&main_repo)?;
+    let base_sha = init_phase4_git_repo(&main_repo, &kernel_home)?;
 
     // 1. Sync 6 UI bots (Mode S1) + install worker skill stub.
     let sync_out = Command::new(orca_kernel_bin())
@@ -786,7 +793,7 @@ fn phase4_doctor_catches_shared_process_warning_and_repo_hygiene_failures() -> O
 
     setup_fake_kernel_home(&kernel_home)?;
     setup_fake_orca_bots(&orca_bots_dir)?;
-    let _ = init_phase4_git_repo(&repo)?;
+    let _ = init_phase4_git_repo(&repo, &kernel_home)?;
 
     // Sync bots first so only host_mcp, orca_cli, and repo_hygiene are tested below.
     let sync_out = Command::new(orca_kernel_bin())
@@ -860,8 +867,10 @@ fn phase4_doctor_catches_shared_process_warning_and_repo_hygiene_failures() -> O
     assert_eq!(offline_json["fail_count"], 1);
     assert_eq!(offline_json["skip_count"], 1);
 
-    // Case 3: Repo `.gitignore` ignores `.orca/` wholesale -> FAIL!
-    fs::write(repo.join(".gitignore"), ".orca/\ntarget/\n")?;
+    // Case 3: Mutating `.orca/policy.toml` without re-locking causes policy drift -> FAIL `repo_hygiene`!
+    let pol_path = repo.join(".orca/policy.toml");
+    let drifted = fs::read_to_string(&pol_path)?.replace("project_name = ", "# drifted\nproject_name = ");
+    fs::write(&pol_path, drifted)?;
     let fail_out = Command::new(orca_kernel_bin())
         .args([
             "doctor",
