@@ -57,6 +57,7 @@ pub struct DoctorOptions {
     pub worker_skill_dir: PathBuf,
     pub repo_root: Option<PathBuf>,
     pub orca_bin: Option<PathBuf>,
+    pub orca_user_data_dir: Option<PathBuf>,
     pub orca_timeout_secs: u64,
     pub live_cli_subcommands: BTreeSet<String>,
 }
@@ -79,6 +80,7 @@ impl DoctorOptions {
             worker_skill_dir: default_worker_skill_dir()?,
             repo_root,
             orca_bin,
+            orca_user_data_dir: None,
             orca_timeout_secs,
             live_cli_subcommands,
         })
@@ -87,7 +89,8 @@ impl DoctorOptions {
 
 /// Executes all 6 runtime integration diagnostics for `orca-kernel` + StablyAI Orca.
 pub fn run_doctor(opts: &DoctorOptions) -> OrcaResult<DoctorReport> {
-    let adapter = OrcaCliAdapter::new(opts.orca_bin.clone(), opts.orca_timeout_secs);
+    let adapter = OrcaCliAdapter::new(opts.orca_bin.clone(), opts.orca_timeout_secs)
+        .with_user_data_path(opts.orca_user_data_dir.clone());
     run_doctor_with_adapter(opts, &adapter)
 }
 
@@ -113,9 +116,10 @@ pub fn run_doctor_with_adapter(
                 title: "StablyAI Orca CLI health".to_string(),
                 status: DoctorCheckStatus::Pass,
                 detail: format!(
-                    "available at {} (version={})",
+                    "available at {} (version={}, {})",
                     h.binary_path.as_deref().unwrap_or("orca"),
-                    h.version.as_deref().unwrap_or("unknown")
+                    h.version.as_deref().unwrap_or("unknown"),
+                    h.detail
                 ),
                 remediation: None,
             });
@@ -128,7 +132,7 @@ pub fn run_doctor_with_adapter(
                 status: DoctorCheckStatus::Fail,
                 detail: h.detail.clone(),
                 remediation: Some(
-                    "Install StablyAI Orca CLI and ensure `orca` is in PATH or ~/.orca/cli/bin/orca"
+                    "Launch StablyAI Orca desktop app and ensure `orca` is in PATH or ~/.orca/cli/bin/orca"
                         .to_string(),
                 ),
             });
@@ -308,7 +312,7 @@ fn check_host_mcp_server(adapter: &dyn ExecutionRuntimeAdapter) -> DoctorCheckRe
     match adapter.list_host_mcp_servers() {
         Ok(servers) => {
             let matching = servers.iter().find(|s| {
-                s.name.eq_ignore_ascii_case("orca-kernel")
+                s.name.to_ascii_lowercase().contains("orca-kernel")
                     || s.command
                         .as_deref()
                         .is_some_and(|c| c.ends_with("orca-kernel"))
@@ -327,23 +331,45 @@ fn check_host_mcp_server(adapter: &dyn ExecutionRuntimeAdapter) -> DoctorCheckRe
                 };
             };
 
-            let mut warnings = Vec::new();
-            let has_serve_mcp = srv.args.iter().any(|a| a == "serve-mcp");
-            let has_auto_discover = srv.args.iter().any(|a| a == "--auto-discover");
-            if !has_serve_mcp || !has_auto_discover {
+            if let Some(transport) = srv.transport.as_deref()
+                && !transport.eq_ignore_ascii_case("command")
+                && !transport.eq_ignore_ascii_case("stdio")
+            {
                 return DoctorCheckResult {
                     id: "host_mcp".to_string(),
                     title: "Host MCP server (orca-kernel)".to_string(),
                     status: DoctorCheckStatus::Fail,
                     detail: format!(
-                        "server '{}' args {:?} missing `serve-mcp --auto-discover`",
-                        srv.name, srv.args
+                        "server '{}' uses unsupported transport '{}' (must be `command`/stdio)",
+                        srv.name, transport
                     ),
                     remediation: Some(
-                        "Configure args as `serve-mcp --auto-discover` in StablyAI Orca MCP settings"
+                        "Re-register `orca-kernel` as a local `command` MCP server in StablyAI Orca settings"
                             .to_string(),
                     ),
                 };
+            }
+
+            let mut warnings = Vec::new();
+            let deep_config_inspected = srv.command.is_some() || !srv.args.is_empty();
+            if deep_config_inspected {
+                let has_serve_mcp = srv.args.iter().any(|a| a == "serve-mcp");
+                let has_auto_discover = srv.args.iter().any(|a| a == "--auto-discover");
+                if !has_serve_mcp || !has_auto_discover {
+                    return DoctorCheckResult {
+                        id: "host_mcp".to_string(),
+                        title: "Host MCP server (orca-kernel)".to_string(),
+                        status: DoctorCheckStatus::Fail,
+                        detail: format!(
+                            "server '{}' args {:?} missing `serve-mcp --auto-discover`",
+                            srv.name, srv.args
+                        ),
+                        remediation: Some(
+                            "Configure args as `serve-mcp --auto-discover` in StablyAI Orca MCP settings"
+                                .to_string(),
+                        ),
+                    };
+                }
             }
             if srv.shared_process == Some(true) {
                 warnings.push(
@@ -360,16 +386,33 @@ fn check_host_mcp_server(adapter: &dyn ExecutionRuntimeAdapter) -> DoctorCheckRe
                         .to_string(),
                 );
             }
+            if !srv.agents_off.is_empty() {
+                warnings.push(format!(
+                    "disabled for agent(s): {}",
+                    srv.agents_off.join(", ")
+                ));
+            }
 
             if warnings.is_empty() {
+                let detail = if deep_config_inspected {
+                    format!(
+                        "registered '{}' (transport={}, serve-mcp --auto-discover, sharedProcess=false)",
+                        srv.name,
+                        srv.transport.as_deref().unwrap_or("command")
+                    )
+                } else {
+                    format!(
+                        "registered '{}' (transport={}, enabledForNewWorkspaces={})",
+                        srv.name,
+                        srv.transport.as_deref().unwrap_or("command"),
+                        srv.enabled_for_new_workspaces.unwrap_or(true)
+                    )
+                };
                 DoctorCheckResult {
                     id: "host_mcp".to_string(),
                     title: "Host MCP server (orca-kernel)".to_string(),
                     status: DoctorCheckStatus::Pass,
-                    detail: format!(
-                        "registered '{}' with `serve-mcp --auto-discover` (non-shared)",
-                        srv.name
-                    ),
+                    detail,
                     remediation: None,
                 }
             } else {
@@ -379,7 +422,7 @@ fn check_host_mcp_server(adapter: &dyn ExecutionRuntimeAdapter) -> DoctorCheckRe
                     status: DoctorCheckStatus::Warn,
                     detail: warnings.join("; "),
                     remediation: Some(
-                        "Set sharedProcess=false and enable for new workspaces in StablyAI Orca MCP settings"
+                        "Set sharedProcess=false, enable all required agents, and enable for new workspaces in StablyAI Orca MCP settings"
                             .to_string(),
                     ),
                 }

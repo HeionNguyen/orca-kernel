@@ -14,6 +14,9 @@ pub enum AdapterCommands {
         /// Optional explicit path to the `orca` CLI binary (defaults to `ORCA_CLI_BIN` / `PATH` / `~/.orca/cli/bin/orca`).
         #[arg(long)]
         orca_bin: Option<PathBuf>,
+        /// Optional override for StablyAI Orca Electron `userData` directory (read-only host MCP inspection).
+        #[arg(long)]
+        orca_user_data_dir: Option<PathBuf>,
         /// Hard timeout in seconds for each `orca` subprocess invocation.
         #[arg(long, default_value_t = DEFAULT_ORCA_CLI_TIMEOUT_SECS)]
         timeout_secs: u64,
@@ -32,9 +35,9 @@ pub enum OrcaAdapterCommands {
     McpList,
     /// Publish an Axiom 3 Human Gate review card onto a Bot Item (`needs-you`).
     PublishGate {
-        /// Target Bot Item number (`#n`, >= 1) in StablyAI Orca UI.
-        #[arg(long)]
-        item: u64,
+        /// Target Bot Item identifier (`--id`, e.g. `42` or `item_1`) in StablyAI Orca UI.
+        #[arg(long = "item", alias = "id")]
+        item: String,
         /// Path to the Verification Dossier markdown file attached via `--comment-file`.
         #[arg(long)]
         dossier: PathBuf,
@@ -47,9 +50,6 @@ pub enum OrcaAdapterCommands {
         /// 1-based recommended option index (defaults to `1`).
         #[arg(long, default_value_t = 1)]
         recommended: u32,
-        /// Optional owning bot identifier passed via `--bot`.
-        #[arg(long)]
-        bot: Option<String>,
     },
 }
 
@@ -61,10 +61,12 @@ pub fn handle_adapter(
     match action {
         AdapterCommands::Orca {
             orca_bin,
+            orca_user_data_dir,
             timeout_secs,
             action,
         } => {
-            let adapter = OrcaCliAdapter::new(orca_bin, timeout_secs);
+            let adapter = OrcaCliAdapter::new(orca_bin, timeout_secs)
+                .with_user_data_path(orca_user_data_dir);
             match action {
                 OrcaAdapterCommands::Health => {
                     let report = adapter.probe_health()?;
@@ -84,22 +86,20 @@ pub fn handle_adapter(
                     question,
                     options,
                     recommended,
-                    bot,
                 } => {
                     let receipt = adapter.publish_human_gate(&HumanGateCardRequest {
-                        item_number: item,
+                        item_id: item,
                         dossier_path: dossier.clone(),
                         question: question.clone(),
                         options,
                         recommended: Some(recommended),
-                        bot_id: bot,
                     })?;
                     if let Some(ledger_path) = ledger {
                         let engine = KernelEngine::open(&ledger_path)?;
                         let rid = run_id.unwrap_or_else(|| "default-run".to_string());
                         let payload = serde_json::json!({
                             "runtime_kind": receipt.runtime_kind,
-                            "item_number": receipt.item_number,
+                            "item_id": receipt.item_id,
                             "status": receipt.status,
                             "question": receipt.question,
                             "dossier": dossier.display().to_string(),
@@ -109,7 +109,7 @@ pub fn handle_adapter(
                             "human_gate_card_published",
                             Some(&format!(
                                 "human_gate_card:{rid}:{}:{}",
-                                receipt.item_number,
+                                receipt.item_id,
                                 now_epoch_ms()
                             )),
                             &payload.to_string(),

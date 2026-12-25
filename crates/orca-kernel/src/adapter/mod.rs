@@ -6,7 +6,10 @@ use orca_types::OrcaResult;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use orca::{DEFAULT_ORCA_CLI_TIMEOUT_SECS, OrcaCliAdapter, resolve_orca_binary};
+pub use orca::{
+    DEFAULT_ORCA_CLI_TIMEOUT_SECS, OrcaCliAdapter, default_orca_user_data_path,
+    resolve_orca_binary,
+};
 
 /// Health probe report returned by an external execution runtime adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -23,37 +26,42 @@ pub struct RuntimeHealthReport {
 pub struct ExternalBotInfo {
     pub id: String,
     pub name: String,
+    pub agent: Option<String>,
+    pub paused: Option<bool>,
     pub folder: Option<String>,
     pub model: Option<String>,
 }
 
-/// Host-level MCP server registration discovered from an external execution runtime.
+/// Host-level MCP server registration discovered from an external execution runtime
+/// (and optionally enriched read-only from `<userData>/mcp-servers/.orca/bot-tools.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExternalMcpInfo {
+    pub id: Option<String>,
     pub name: String,
+    pub transport: Option<String>,
     pub command: Option<String>,
     pub args: Vec<String>,
     pub enabled: Option<bool>,
     pub shared_process: Option<bool>,
     pub enabled_for_new_workspaces: Option<bool>,
+    pub agents_off: Vec<String>,
 }
 
 /// Request to publish an Axiom 3 Human Gate review card onto an external UI bot item (`needs-you`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HumanGateCardRequest {
-    pub item_number: u64,
+    pub item_id: String,
     pub dossier_path: PathBuf,
     pub question: String,
     pub options: Vec<String>,
     pub recommended: Option<u32>,
-    pub bot_id: Option<String>,
 }
 
 /// Receipt emitted after publishing a native Human Gate card via an external runtime adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HumanGateCardReceipt {
     pub runtime_kind: String,
-    pub item_number: u64,
+    pub item_id: String,
     pub status: String,
     pub question: String,
     pub options: Vec<String>,

@@ -12,7 +12,7 @@ pub mod sync_bots;
 pub use adapter::{
     DEFAULT_ORCA_CLI_TIMEOUT_SECS, ExecutionRuntimeAdapter, ExternalBotInfo, ExternalMcpInfo,
     HumanGateCardReceipt, HumanGateCardRequest, OrcaCliAdapter, RuntimeHealthReport,
-    resolve_orca_binary,
+    default_orca_user_data_path, resolve_orca_binary,
 };
 pub use botpacks::{
     AxiomVerificationSummary, BotPackManifest, BotPackSummary, BotPackValidationReport,

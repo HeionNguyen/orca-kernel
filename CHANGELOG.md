@@ -2,6 +2,11 @@
 
 All notable changes to `orca-kernel` are documented in this file.
 
+## [0.8.1] — StablyAI Orca CLI Wire-Format & Doctor Compatibility Hotfix
+- Unwrapped StablyAI Orca's `RuntimeRpcSuccess<T>` JSON envelope (`{ ok: true, result: ... }`) in `OrcaCliAdapter` across `orca status --json` (reading `result.runtime.reachable` & `result.runtime.appVersion`), `orca mcp list --json`, and `orca bot list --json`.
+- Added read-only host MCP enrichment from StablyAI Orca's `<userData>/mcp-servers/.orca/bot-tools.json` (`~/Library/Application Support/orca` on macOS, `${XDG_CONFIG_HOME:-~/.config}/orca` on Linux, or `ORCA_USER_DATA_PATH` / `--orca-user-data-dir`) so `orca-kernel doctor` inspects `command`, `serve-mcp --auto-discover`, and `sharedProcess` even though `orca mcp list --json` redacts them, while gracefully passing on CLI-only metadata when the local host file is absent.
+- Fixed `OrcaCliAdapter::publish_human_gate` to pass `--id <item_id>` matching `orca bot item set` (`src/cli/bots/bot-items.ts`), and updated the Phase 4 E2E mock `orca` shim to emit authentic `RuntimeRpcSuccess` envelopes.
+
 ## [0.8.0] — StablyAI Orca Runtime Integration Layer
 
 ### Phase 1 — Dedicated Namespace, Version-Locked Skills & Mode S1 Surgical Bot Sync

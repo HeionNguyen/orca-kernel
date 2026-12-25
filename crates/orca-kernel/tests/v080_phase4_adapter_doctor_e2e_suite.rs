@@ -65,7 +65,7 @@ fn write_executable_script(path: &Path, body: &str) -> OrcaResult<()> {
 fn write_mock_orca_cli(
     dir: &Path,
     log_path: &Path,
-    shared_process: bool,
+    reachable: bool,
     enabled_for_new: bool,
 ) -> OrcaResult<PathBuf> {
     let script_path = dir.join("orca");
@@ -75,13 +75,13 @@ set -eu
 echo "$*" >> "{log}"
 case "${{1:-}}" in
   status)
-    printf '{{"version":"0.9.0-mock","status":"ok","ready":true}}\n'
+    printf '{{"id":"local-status","ok":true,"result":{{"target":{{"kind":"local"}},"app":{{"running":{reach},"pid":4242}},"runtime":{{"state":"{rt_state}","reachable":{reach},"runtimeId":"rt-mock-1","appVersion":"0.14.2-mock"}},"graph":{{"state":"{graph_state}"}}}},"_meta":{{"runtimeId":"rt-mock-1"}}}}\n'
     ;;
   bot)
     if [ "${{2:-}}" = "list" ]; then
-      printf '{{"bots":[{{"id":"b1","name":"lead"}},{{"id":"b2","name":"core"}},{{"id":"b3","name":"backend"}},{{"id":"b4","name":"frontend"}},{{"id":"b5","name":"audit"}},{{"id":"b6","name":"ops"}}]}}\n'
+      printf '{{"id":"req-bots","ok":true,"result":{{"bots":[{{"id":"b1","name":"lead","agent":"claude","paused":false,"specialty":null,"linked":[]}},{{"id":"b2","name":"core","agent":"claude","paused":false,"specialty":null,"linked":[]}},{{"id":"b3","name":"backend","agent":"claude","paused":false,"specialty":null,"linked":[]}},{{"id":"b4","name":"frontend","agent":"claude","paused":false,"specialty":null,"linked":[]}},{{"id":"b5","name":"audit","agent":"claude","paused":false,"specialty":null,"linked":[]}},{{"id":"b6","name":"ops","agent":"claude","paused":false,"specialty":null,"linked":[]}}]}},"_meta":{{"runtimeId":"rt-mock-1"}}}}\n'
     elif [ "${{2:-}}" = "item" ] && [ "${{3:-}}" = "set" ]; then
-      printf '{{"ok":true,"item":"%s","status":"needs-you"}}\n' "${{4:-0}}"
+      printf '{{"id":"req-item-set","ok":true,"result":{{"status":"needs-you"}},"_meta":{{"runtimeId":"rt-mock-1"}}}}\n'
     else
       echo "unsupported bot subcommand: $*" >&2
       exit 2
@@ -89,7 +89,8 @@ case "${{1:-}}" in
     ;;
   mcp)
     if [ "${{2:-}}" = "list" ]; then
-      printf '{{"servers":[{{"name":"orca-kernel","command":"~/.orca/kernel/bin/orca-kernel","args":["serve-mcp","--auto-discover"],"enabled":true,"sharedProcess":{shared},"enabledForNewWorkspaces":{enabled_new}}}]}}\n'
+      # Authentic StablyAI Orca `mcp list --json` output: wrapped in RuntimeRpcSuccess, redacting command/args/sharedProcess.
+      printf '{{"id":"req-mcp","ok":true,"result":{{"servers":[{{"id":"srv-orca-kernel","name":"orca-kernel","transport":"command","agentsOff":[],"enabledForNewWorkspaces":{enabled_new},"enabledWorkspaceCount":1,"disabledWorkspaceCount":0,"pluginKey":null}}]}},"_meta":{{"runtimeId":"rt-mock-1"}}}}\n'
     else
       echo "unsupported mcp subcommand: $*" >&2
       exit 2
@@ -102,11 +103,44 @@ case "${{1:-}}" in
 esac
 "#,
         log = log_path.display(),
-        shared = if shared_process { "true" } else { "false" },
+        reach = if reachable { "true" } else { "false" },
+        rt_state = if reachable { "ready" } else { "not_running" },
+        graph_state = if reachable { "ready" } else { "not_running" },
         enabled_new = if enabled_for_new { "true" } else { "false" },
     );
     write_executable_script(&script_path, &script)?;
     Ok(script_path)
+}
+
+fn write_fake_orca_user_data_mcp_config(
+    user_data_dir: &Path,
+    shared_process: bool,
+    enabled_for_new: bool,
+) -> OrcaResult<()> {
+    let tools_dir = user_data_dir.join("mcp-servers/.orca");
+    fs::create_dir_all(&tools_dir)?;
+    let body = json!({
+        "servers": [
+            {
+                "id": "srv-orca-kernel",
+                "name": "orca-kernel",
+                "command": "/Users/test/.orca/kernel/bin/orca-kernel",
+                "args": ["serve-mcp", "--auto-discover"],
+                "sharedProcess": shared_process,
+                "agentsOff": [],
+                "workspaces": {
+                    "later": enabled_for_new,
+                    "on": [],
+                    "off": []
+                }
+            }
+        ]
+    });
+    fs::write(
+        tools_dir.join("bot-tools.json"),
+        serde_json::to_vec_pretty(&body)?,
+    )?;
+    Ok(())
 }
 
 fn setup_fake_orca_bots(bots_dir: &Path) -> OrcaResult<()> {
@@ -199,6 +233,7 @@ async fn phase4_full_lifecycle_e2e_with_mock_orca_cli_shim() -> OrcaResult<()> {
     let tmp = TempDir::new()?;
     let kernel_home = tmp.path().join("kernel-home");
     let orca_bots_dir = tmp.path().join("orca-bots");
+    let orca_user_data = tmp.path().join("orca-user-data");
     let worker_skill_dir = tmp.path().join("agents-skills/orca-kernel-worker");
     let mock_bin_dir = tmp.path().join("mock-bin");
     let mock_log = tmp.path().join("mock-orca.log");
@@ -210,7 +245,8 @@ async fn phase4_full_lifecycle_e2e_with_mock_orca_cli_shim() -> OrcaResult<()> {
 
     setup_fake_kernel_home(&kernel_home)?;
     setup_fake_orca_bots(&orca_bots_dir)?;
-    let mock_orca = write_mock_orca_cli(&mock_bin_dir, &mock_log, false, true)?;
+    write_fake_orca_user_data_mcp_config(&orca_user_data, false, true)?;
+    let mock_orca = write_mock_orca_cli(&mock_bin_dir, &mock_log, true, true)?;
     let base_sha = init_phase4_git_repo(&main_repo)?;
 
     // 1. Sync 6 UI bots (Mode S1) + install worker skill stub.
@@ -236,7 +272,7 @@ async fn phase4_full_lifecycle_e2e_with_mock_orca_cli_shim() -> OrcaResult<()> {
         "# Sacred UI AGENTS.md\n"
     );
 
-    // 2. Run `orca-kernel doctor --strict` (JSON + text) -> ALL 6 checks PASS!
+    // 2. Run `orca-kernel doctor --strict` (with userData enrichment + JSON + text + CLI-only fallback) -> ALL 6 checks PASS!
     let doc_out = Command::new(orca_kernel_bin())
         .args([
             "doctor",
@@ -250,6 +286,8 @@ async fn phase4_full_lifecycle_e2e_with_mock_orca_cli_shim() -> OrcaResult<()> {
             &main_repo.to_string_lossy(),
             "--orca-bin",
             &mock_orca.to_string_lossy(),
+            "--orca-user-data-dir",
+            &orca_user_data.to_string_lossy(),
             "--strict",
         ])
         .output()?;
@@ -266,6 +304,7 @@ async fn phase4_full_lifecycle_e2e_with_mock_orca_cli_shim() -> OrcaResult<()> {
     assert_eq!(doc_json["fail_count"], 0);
     assert_eq!(doc_json["kernel_version"], env!("CARGO_PKG_VERSION"));
 
+    // Verify `orca_cli` extracted real `result.runtime.appVersion` (not "unknown") and `host_mcp` deep enrichment worked.
     let doc_text = Command::new(orca_kernel_bin())
         .args([
             "doctor",
@@ -279,11 +318,61 @@ async fn phase4_full_lifecycle_e2e_with_mock_orca_cli_shim() -> OrcaResult<()> {
             &main_repo.to_string_lossy(),
             "--orca-bin",
             &mock_orca.to_string_lossy(),
+            "--orca-user-data-dir",
+            &orca_user_data.to_string_lossy(),
             "--format",
             "text",
         ])
         .output()?;
     assert!(doc_text.status.success());
+    let doc_text_str = String::from_utf8_lossy(&doc_text.stdout);
+    assert!(doc_text_str.contains("version=0.14.2-mock"));
+    assert!(doc_text_str.contains("serve-mcp --auto-discover, sharedProcess=false"));
+
+    // Also verify CLI-only mode (absent userData bot-tools.json) passes cleanly using `orca mcp list --json`.
+    let empty_ud = tmp.path().join("empty-user-data");
+    fs::create_dir_all(&empty_ud)?;
+    let doc_cli_only = Command::new(orca_kernel_bin())
+        .args([
+            "doctor",
+            "--kernel-home",
+            &kernel_home.to_string_lossy(),
+            "--orca-bots-dir",
+            &orca_bots_dir.to_string_lossy(),
+            "--worker-skill-dir",
+            &worker_skill_dir.to_string_lossy(),
+            "--repo",
+            &main_repo.to_string_lossy(),
+            "--orca-bin",
+            &mock_orca.to_string_lossy(),
+            "--orca-user-data-dir",
+            &empty_ud.to_string_lossy(),
+            "--strict",
+        ])
+        .output()?;
+    assert!(
+        doc_cli_only.status.success(),
+        "doctor CLI-only mode failed: {}",
+        String::from_utf8_lossy(&doc_cli_only.stdout)
+    );
+
+    // Verify `adapter orca bots` decodes real `RuntimeRpcSuccess<{ bots: BotRosterEntry[] }>`.
+    let bots_out = Command::new(orca_kernel_bin())
+        .args([
+            "adapter",
+            "orca",
+            "--orca-bin",
+            &mock_orca.to_string_lossy(),
+            "bots",
+        ])
+        .output()?;
+    assert!(
+        bots_out.status.success(),
+        "adapter orca bots failed: {}",
+        String::from_utf8_lossy(&bots_out.stderr)
+    );
+    let bots_json: serde_json::Value = serde_json::from_slice(&bots_out.stdout)?;
+    assert_eq!(bots_json.as_array().map(Vec::len), Some(6));
     assert!(String::from_utf8_lossy(&doc_text.stdout).contains("[PASS] Host MCP server"));
 
     // 3. Build ContractIR + open ledger/barrier + create real git worktree + `stage bind` (records external_dispatches).
@@ -639,8 +728,8 @@ async fn phase4_full_lifecycle_e2e_with_mock_orca_cli_shim() -> OrcaResult<()> {
     );
     let mock_invocations = fs::read_to_string(&mock_log)?;
     assert!(
-        mock_invocations.contains("bot item set 42 --status needs-you --comment-file"),
-        "expected needs-you card invocation in mock log: {mock_invocations}"
+        mock_invocations.contains("bot item set --id 42 --status needs-you --comment-file"),
+        "expected needs-you card invocation with --id in mock log: {mock_invocations}"
     );
     assert!(mock_invocations.contains("--option Approve --option Reject --recommended 1"));
 
@@ -688,6 +777,7 @@ fn phase4_doctor_catches_shared_process_warning_and_repo_hygiene_failures() -> O
     let tmp = TempDir::new()?;
     let kernel_home = tmp.path().join("kernel-home");
     let orca_bots_dir = tmp.path().join("orca-bots");
+    let orca_user_data = tmp.path().join("orca-user-data");
     let worker_skill_dir = tmp.path().join("agents-skills/orca-kernel-worker");
     let mock_bin_dir = tmp.path().join("mock-bin");
     let mock_log = tmp.path().join("mock-orca.log");
@@ -698,7 +788,7 @@ fn phase4_doctor_catches_shared_process_warning_and_repo_hygiene_failures() -> O
     setup_fake_orca_bots(&orca_bots_dir)?;
     let _ = init_phase4_git_repo(&repo)?;
 
-    // Sync bots first so only host_mcp & repo_hygiene fail/warn.
+    // Sync bots first so only host_mcp, orca_cli, and repo_hygiene are tested below.
     let sync_out = Command::new(orca_kernel_bin())
         .args([
             "sync-bots",
@@ -712,7 +802,8 @@ fn phase4_doctor_catches_shared_process_warning_and_repo_hygiene_failures() -> O
         .output()?;
     assert!(sync_out.status.success());
 
-    // Case 1: Mock Orca reports sharedProcess=true + enabledForNewWorkspaces=false -> WARN (fails under --strict).
+    // Case 1: Host bot-tools.json has sharedProcess=true + CLI reports enabledForNewWorkspaces=false -> WARN (fails under --strict).
+    write_fake_orca_user_data_mcp_config(&orca_user_data, true, false)?;
     let bad_mcp_orca = write_mock_orca_cli(&mock_bin_dir, &mock_log, true, false)?;
     let warn_out = Command::new(orca_kernel_bin())
         .args([
@@ -727,6 +818,8 @@ fn phase4_doctor_catches_shared_process_warning_and_repo_hygiene_failures() -> O
             &repo.to_string_lossy(),
             "--orca-bin",
             &bad_mcp_orca.to_string_lossy(),
+            "--orca-user-data-dir",
+            &orca_user_data.to_string_lossy(),
             "--strict",
         ])
         .output()?;
@@ -737,8 +830,37 @@ fn phase4_doctor_catches_shared_process_warning_and_repo_hygiene_failures() -> O
     let warn_json: serde_json::Value = serde_json::from_slice(&warn_out.stdout)?;
     assert_eq!(warn_json["overall_ok"], true);
     assert_eq!(warn_json["warn_count"], 1);
+    assert!(
+        String::from_utf8_lossy(&warn_out.stdout).contains("sharedProcess=true"),
+        "expected sharedProcess=true warning from host bot-tools.json enrichment"
+    );
 
-    // Case 2: Repo `.gitignore` ignores `.orca/` wholesale -> FAIL!
+    // Case 2: Orca Desktop stopped (`ok: true` envelope, `result.runtime.reachable: false`) -> FAIL `orca_cli`!
+    let offline_orca = write_mock_orca_cli(&mock_bin_dir, &mock_log, false, true)?;
+    let offline_out = Command::new(orca_kernel_bin())
+        .args([
+            "doctor",
+            "--kernel-home",
+            &kernel_home.to_string_lossy(),
+            "--orca-bots-dir",
+            &orca_bots_dir.to_string_lossy(),
+            "--worker-skill-dir",
+            &worker_skill_dir.to_string_lossy(),
+            "--repo",
+            &repo.to_string_lossy(),
+            "--orca-bin",
+            &offline_orca.to_string_lossy(),
+            "--orca-user-data-dir",
+            &orca_user_data.to_string_lossy(),
+        ])
+        .output()?;
+    assert!(!offline_out.status.success(), "offline Orca MUST fail doctor");
+    let offline_json: serde_json::Value = serde_json::from_slice(&offline_out.stdout)?;
+    assert_eq!(offline_json["overall_ok"], false);
+    assert_eq!(offline_json["fail_count"], 1);
+    assert_eq!(offline_json["skip_count"], 1);
+
+    // Case 3: Repo `.gitignore` ignores `.orca/` wholesale -> FAIL!
     fs::write(repo.join(".gitignore"), ".orca/\ntarget/\n")?;
     let fail_out = Command::new(orca_kernel_bin())
         .args([
@@ -753,6 +875,8 @@ fn phase4_doctor_catches_shared_process_warning_and_repo_hygiene_failures() -> O
             &repo.to_string_lossy(),
             "--orca-bin",
             &bad_mcp_orca.to_string_lossy(),
+            "--orca-user-data-dir",
+            &orca_user_data.to_string_lossy(),
         ])
         .output()?;
     assert!(!fail_out.status.success());

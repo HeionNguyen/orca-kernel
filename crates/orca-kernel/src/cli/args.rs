@@ -475,6 +475,9 @@ pub enum Commands {
         /// Optional explicit path to the `orca` CLI binary.
         #[arg(long)]
         orca_bin: Option<PathBuf>,
+        /// Optional override for StablyAI Orca Electron `userData` directory (read-only host MCP inspection).
+        #[arg(long)]
+        orca_user_data_dir: Option<PathBuf>,
         /// Hard timeout in seconds for each `orca` CLI probe.
         #[arg(long, default_value_t = DEFAULT_ORCA_CLI_TIMEOUT_SECS)]
         timeout_secs: u64,

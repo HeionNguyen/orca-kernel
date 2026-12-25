@@ -12,6 +12,7 @@ pub fn handle_doctor(
     worker_skill_dir: Option<PathBuf>,
     repo: Option<PathBuf>,
     orca_bin: Option<PathBuf>,
+    orca_user_data_dir: Option<PathBuf>,
     timeout_secs: u64,
     format: String,
     strict: bool,
@@ -30,6 +31,9 @@ pub fn handle_doctor(
     }
     if let Some(ws) = worker_skill_dir {
         opts.worker_skill_dir = ws;
+    }
+    if let Some(ud) = orca_user_data_dir {
+        opts.orca_user_data_dir = Some(ud);
     }
 
     let report = run_doctor(&opts)?;

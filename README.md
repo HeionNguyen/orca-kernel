@@ -1,4 +1,4 @@
-# `orca-kernel` (`v0.8.0`) — Rust-First Agentic Governance & Verification Kernel
+# `orca-kernel` (`v0.8.1`) — Rust-First Agentic Governance & Verification Kernel
 
 Greenfield Rust 2024 single static binary (`orca-kernel`, zero Python/venv runtime dependencies, zero TypeScript/Electron plugins) implementing all 6 architectural blocks (`D-KPN`, `T-CoW`, `S-Glean`, `PC-AGC`, `S-VAA`, `OCap-ACI`) plus the **`v0.8.0` StablyAI Orca Runtime Integration Layer**.
 
