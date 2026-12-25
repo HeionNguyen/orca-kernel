@@ -127,4 +127,77 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn hermetic_offline_env_overrides_poisoned_cargo_rustc_wrapper() -> OrcaResult<()> {
+        let temp = TempDir::new()?;
+        let repo = temp.path().join("repo");
+        let state = temp.path().join("state");
+        let poisoned_cargo_home = temp.path().join("cargo-home");
+        fs::create_dir_all(repo.join("src"))?;
+        fs::create_dir_all(&poisoned_cargo_home)?;
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = \"hermetic-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        fs::write(repo.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n")?;
+        // Simulate a user `~/.cargo/config.toml` that enables sccache (or an unusable wrapper inside Seatbelt).
+        fs::write(
+            poisoned_cargo_home.join("config.toml"),
+            "[build]\nrustc-wrapper = \"/nonexistent/sccache-blocked-in-sandbox\"\n",
+        )?;
+
+        let manager = SlotManager::new(&state)?;
+        let slot = manager.provision_slot("slot-hermetic-wrapper", &repo)?;
+        let mut env = HermeticBuildEnv::for_slot(&slot, true);
+        assert!(!env.sccache_enabled);
+        assert_eq!(env.env_vars.get("RUSTC_WRAPPER").map(String::as_str), Some(""));
+        assert_eq!(
+            env.env_vars
+                .get("CARGO_BUILD_RUSTC_WRAPPER")
+                .map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            env.env_vars
+                .get("RUSTC_WORKSPACE_WRAPPER")
+                .map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            env.env_vars
+                .get("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")
+                .map(String::as_str),
+            Some("")
+        );
+
+        env.env_vars.insert(
+            "CARGO_HOME".to_string(),
+            poisoned_cargo_home.to_string_lossy().into_owned(),
+        );
+
+        let policy = SandboxPolicy {
+            slot_root: slot.slot_root.clone(),
+            tmp_dir: slot.tmp_dir.clone(),
+            write_footprint: vec![".".to_string()],
+            denied_read_prefixes: Vec::new(),
+            allow_network: false,
+            timeout_secs: 60,
+            mode: SandboxMode::TransactionalAirlock,
+        };
+
+        let out = run_sandboxed_command(
+            &policy,
+            "cargo",
+            &["check".to_string(), "--offline".to_string()],
+            &env.env_vars,
+        )
+        .await?;
+        assert_eq!(
+            out.exit_code, 0,
+            "cargo check must ignore poisoned rustc-wrapper in offline sandbox: stderr={}",
+            out.stderr
+        );
+        Ok(())
+    }
 }

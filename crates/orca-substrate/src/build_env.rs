@@ -13,6 +13,13 @@ pub struct HermeticBuildEnv {
 
 impl HermeticBuildEnv {
     /// Builds a hermetic environment map for `slot`.
+    ///
+    /// When `offline == true` (network-isolated OS sandbox such as macOS Seatbelt `(deny network*)`
+    /// or Linux `bwrap --unshare-net`), external compiler wrapper daemons like `sccache` are
+    /// explicitly disabled via empty `RUSTC_WRAPPER` / `CARGO_BUILD_RUSTC_WRAPPER` (and workspace
+    /// wrapper equivalents) so `~/.cargo/config.toml` `[build] rustc-wrapper = "sccache"` cannot
+    /// fail with `EPERM` attempting localhost IPC. Build speed is preserved by the warm external
+    /// `CARGO_TARGET_DIR` outside the rollback tree.
     pub fn for_slot(slot: &SlotHandle, offline: bool) -> Self {
         let mut env_vars = BTreeMap::new();
         env_vars.insert(
@@ -23,23 +30,32 @@ impl HermeticBuildEnv {
             "TMPDIR".to_string(),
             slot.tmp_dir.to_string_lossy().into_owned(),
         );
-        env_vars.insert(
-            "SCCACHE_BASEDIRS".to_string(),
-            slot.slot_root.to_string_lossy().into_owned(),
-        );
-        if offline {
+
+        let sccache_enabled = if offline {
             env_vars.insert("CARGO_NET_OFFLINE".to_string(), "1".to_string());
-        }
-        let sccache_path = find_executable_on_path("sccache");
-        let sccache_enabled = if let Some(path) = sccache_path {
+            env_vars.insert("RUSTC_WRAPPER".to_string(), String::new());
+            env_vars.insert("CARGO_BUILD_RUSTC_WRAPPER".to_string(), String::new());
+            env_vars.insert("RUSTC_WORKSPACE_WRAPPER".to_string(), String::new());
             env_vars.insert(
-                "RUSTC_WRAPPER".to_string(),
-                path.to_string_lossy().into_owned(),
+                "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER".to_string(),
+                String::new(),
             );
-            env_vars.insert("CARGO_INCREMENTAL".to_string(), "0".to_string());
-            true
-        } else {
             false
+        } else {
+            env_vars.insert(
+                "SCCACHE_BASEDIRS".to_string(),
+                slot.slot_root.to_string_lossy().into_owned(),
+            );
+            if let Some(path) = find_executable_on_path("sccache") {
+                env_vars.insert(
+                    "RUSTC_WRAPPER".to_string(),
+                    path.to_string_lossy().into_owned(),
+                );
+                env_vars.insert("CARGO_INCREMENTAL".to_string(), "0".to_string());
+                true
+            } else {
+                false
+            }
         };
 
         Self {

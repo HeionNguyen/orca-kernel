@@ -168,4 +168,107 @@ mod tests {
         assert!(hits.iter().any(|h| h.class == RadarClass::BlockingInAsyncOrRt));
         assert!(!hits.iter().any(|h| h.line >= 10));
     }
+
+    #[test]
+    fn radar_fetch_add_ignores_rt_counters_and_clock_while_catching_claim_tokens() {
+        let rt_counters_src = r#"
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub fn process_audio(dropped_events: &AtomicU64, sample_pos: &AtomicU64) {
+    dropped_events.fetch_add(1, Ordering::Relaxed);
+    sample_pos.fetch_add(256, Ordering::Release);
+}
+"#;
+        let rt_hits = scan_source(
+            "crates/demo-engine/src/rt/processor.rs",
+            rt_counters_src,
+            &RadarPolicy::default(),
+        );
+        assert!(
+            rt_hits.is_empty(),
+            "monotonic RT counters must produce zero radar findings, got: {rt_hits:?}"
+        );
+
+        let clock_src = r#"
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub fn tick(clock: &AtomicU64, block_index: &AtomicU64) {
+    clock.fetch_add(1, Ordering::Relaxed);
+    block_index.fetch_add(1, Ordering::Relaxed);
+}
+"#;
+        let clock_hits = scan_source(
+            "crates/demo-mixer-ui/src/transport_bar.rs",
+            clock_src,
+            &RadarPolicy::default(),
+        );
+        assert!(
+            clock_hits.is_empty(),
+            "`clock` and `block_index` must not substring-match `lock`, got: {clock_hits:?}"
+        );
+
+        let real_claims_src = r#"
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub fn claim_all(
+    in_use: &AtomicUsize,
+    slot_in_use: &AtomicUsize,
+    slot_lock: &AtomicUsize,
+    busy: &AtomicUsize,
+    claim_flag: &AtomicUsize,
+    acquire_token: &AtomicUsize,
+) {
+    let _ = in_use.fetch_add(1, Ordering::AcqRel);
+    let _ = slot_in_use.fetch_add(1, Ordering::AcqRel);
+    let _ = slot_lock.fetch_add(1, Ordering::AcqRel);
+    let _ = busy.fetch_add(1, Ordering::AcqRel);
+    let _ = claim_flag.fetch_add(1, Ordering::AcqRel);
+    let _ = acquire_token.fetch_add(1, Ordering::AcqRel);
+}
+"#;
+        let claim_hits: Vec<_> = scan_source(
+            "crates/demo-rt/src/rt/shm.rs",
+            real_claims_src,
+            &RadarPolicy::default(),
+        )
+        .into_iter()
+        .filter(|h| h.rule_id == "RADAR-RT-FETCH-ADD-CLAIM")
+        .collect();
+        assert_eq!(
+            claim_hits.len(),
+            6,
+            "all 6 claim/lock fetch_add sites must be flagged as P0, got: {claim_hits:?}"
+        );
+    }
+
+    #[test]
+    fn canonical_spec_markdown_deduplicates_crates_and_patterns() {
+        let mut spec = orca_types::CanonicalSpecIR::example();
+        spec.tiers[0].crates = vec!["demo-core".into(), "demo-protocol".into()];
+        spec.tiers[0].crate_patterns = vec![
+            "demo-core".into(),
+            "demo-protocol".into(),
+            "demo-*-proto".into(),
+        ];
+        let reconcile = orca_types::PolicyReconcileReport {
+            policy_path: None,
+            policy_sha256: "test-sha256".into(),
+            ratifiable: true,
+            verified_count: 1,
+            planned_guard_count: 0,
+            legacy_debt_count: 0,
+            uncovered_reality_count: 0,
+            hard_conflict_count: 0,
+            items: Vec::new(),
+        };
+        let md = render_canonical_spec_markdown(&spec, &reconcile);
+        assert!(
+            md.contains("| `shared` | `core` | `demo-core`, `demo-protocol`, `demo-*-proto` |"),
+            "SPEC-CANONICAL.md must deduplicate overlapping crates and crate_patterns:\n{md}"
+        );
+        assert!(
+            !md.contains("`demo-core`, `demo-protocol`, `demo-core`"),
+            "duplicate crate names must not appear in SPEC-CANONICAL.md"
+        );
+    }
 }

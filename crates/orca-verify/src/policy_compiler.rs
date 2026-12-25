@@ -540,8 +540,15 @@ pub fn render_canonical_spec_markdown(
     out.push_str("| Tier | Owner Role | Crates / Patterns | Forbidden Internal Tiers | Forbidden External Crates | Provenance |\n");
     out.push_str("| :--- | :--- | :--- | :--- | :--- | :--- |\n");
     for t in &spec.tiers {
-        let mut units: Vec<String> = t.crates.iter().map(|c| format!("`{c}`")).collect();
-        units.extend(t.crate_patterns.iter().map(|p| format!("`{p}`")));
+        let units: Vec<String> = dedup_preserve_order(
+            t.crates
+                .iter()
+                .chain(t.crate_patterns.iter())
+                .cloned(),
+        )
+        .into_iter()
+        .map(|u| format!("`{u}`"))
+        .collect();
         let forb_int = join_or_dash(&t.forbidden_internal_tiers);
         let forb_ext = join_or_dash(&t.forbidden_external_crates);
         let prov = t.provenance.as_deref().unwrap_or("-");

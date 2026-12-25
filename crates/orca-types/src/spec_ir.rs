@@ -460,13 +460,31 @@ impl CanonicalSpecIR {
                     provenance: Some("AGENTS.md#section-2".to_string()),
                 },
             ],
-            verification_gates: vec![SpecVerificationGate {
-                id: "repo-gate".to_string(),
-                command: vec!["sh".to_string(), "scripts/repo-gate.sh".to_string()],
-                scope: VerificationGateScope::Stage,
-                timeout_secs: 120,
-                provenance: Some("scripts/repo-gate.sh".to_string()),
-            }],
+            verification_gates: vec![
+                SpecVerificationGate {
+                    id: "repo-gate".to_string(),
+                    command: vec!["sh".to_string(), "scripts/repo-gate.sh".to_string()],
+                    scope: VerificationGateScope::Stage,
+                    timeout_secs: 120,
+                    provenance: Some("scripts/repo-gate.sh".to_string()),
+                },
+                SpecVerificationGate {
+                    id: "cargo-clippy-workspace".to_string(),
+                    command: vec![
+                        "cargo".to_string(),
+                        "clippy".to_string(),
+                        "--workspace".to_string(),
+                        "--all-targets".to_string(),
+                        "--locked".to_string(),
+                        "--".to_string(),
+                        "-D".to_string(),
+                        "warnings".to_string(),
+                    ],
+                    scope: VerificationGateScope::Wave,
+                    timeout_secs: 240,
+                    provenance: Some("AGENTS.md#verification".to_string()),
+                },
+            ],
             governance: SpecGovernance::default(),
             conflicts: Vec::new(),
         }

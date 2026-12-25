@@ -119,5 +119,50 @@ async fn macos_native_apfs_clonefile_and_seatbelt_kernel_enforcement() -> OrcaRe
     .await;
     assert!(bad_read.is_err());
 
+    // 4. Hermetic offline Seatbelt neutralizes `[build] rustc-wrapper = "sccache"` in CARGO_HOME/config.toml!
+    let cargo_repo = tmp.path().join("cargo-repo");
+    let poisoned_cargo_home = tmp.path().join("poisoned-cargo-home");
+    fs::create_dir_all(cargo_repo.join("src"))?;
+    fs::create_dir_all(&poisoned_cargo_home)?;
+    fs::write(
+        cargo_repo.join("Cargo.toml"),
+        "[package]\nname = \"seatbelt-sccache-test\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    fs::write(cargo_repo.join("src/lib.rs"), "pub fn ok() -> u32 { 7 }\n")?;
+    fs::write(
+        poisoned_cargo_home.join("config.toml"),
+        "[build]\nrustc-wrapper = \"/nonexistent/sccache\"\n",
+    )?;
+
+    let cargo_slot = slot_mgr.provision_slot("macos-cargo-hermetic", &cargo_repo)?;
+    let mut cargo_env = HermeticBuildEnv::for_slot(&cargo_slot, true);
+    assert!(!cargo_env.sccache_enabled);
+    cargo_env.env_vars.insert(
+        "CARGO_HOME".into(),
+        poisoned_cargo_home.to_string_lossy().into_owned(),
+    );
+    let cargo_policy = SandboxPolicy {
+        slot_root: cargo_slot.slot_root.clone(),
+        tmp_dir: cargo_slot.tmp_dir.clone(),
+        write_footprint: vec![".".into()],
+        denied_read_prefixes: Vec::new(),
+        allow_network: false,
+        timeout_secs: 60,
+        mode: SandboxMode::StrictKernel,
+    };
+    let cargo_out = run_sandboxed_command(
+        &cargo_policy,
+        "cargo",
+        &["check".into(), "--offline".into()],
+        &cargo_env.env_vars,
+    )
+    .await?;
+    assert_eq!(cargo_out.confinement_tier, ConfinementTier::MacOsSeatbelt);
+    assert_eq!(
+        cargo_out.exit_code, 0,
+        "Seatbelt offline cargo check must bypass poisoned rustc-wrapper: stderr={}",
+        cargo_out.stderr
+    );
+
     Ok(())
 }

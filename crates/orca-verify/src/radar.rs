@@ -151,12 +151,7 @@ pub fn scan_source(rel_path: &str, source: &str, policy: &RadarPolicy) -> Vec<Ra
                     .receiver()
                     .map(|r| r.syntax().text().to_string())
                     .unwrap_or_default();
-                if is_rt_file
-                    || recv_text.contains("in_use")
-                    || recv_text.contains("busy")
-                    || recv_text.contains("claim")
-                    || recv_text.contains("lock")
-                {
+                if receiver_has_claim_token(&recv_text) {
                     findings.push(RadarFinding {
                         rule_id: "RADAR-RT-FETCH-ADD-CLAIM".to_string(),
                         class: RadarClass::UnsafeAliasingOrZeroing,
@@ -593,4 +588,32 @@ fn expand_use_tree(tree: &ast::UseTree, prefix: &str, out: &mut Vec<String>) {
     } else if !current.is_empty() {
         out.push(current);
     }
+}
+
+/// Lexically checks whether an atomic `fetch_add` receiver identifier represents a slot/lock
+/// claim state (e.g. `in_use`, `slot_lock`, `busy`, `claim`, `locked`, `acquire`) rather than a
+/// wait-free monotonic telemetry/sequence/clock counter (`dropped_events`, `sample_clock`, `block_idx`).
+fn receiver_has_claim_token(recv: &str) -> bool {
+    for ident in recv.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        if ident.is_empty() {
+            continue;
+        }
+        let lower = ident.to_ascii_lowercase();
+        if lower == "in_use"
+            || lower.starts_with("in_use_")
+            || lower.ends_with("_in_use")
+            || lower.contains("_in_use_")
+        {
+            return true;
+        }
+        if lower.split('_').any(|tok| {
+            matches!(
+                tok,
+                "busy" | "claim" | "claimed" | "lock" | "locked" | "acquire" | "acquired"
+            )
+        }) {
+            return true;
+        }
+    }
+    false
 }
