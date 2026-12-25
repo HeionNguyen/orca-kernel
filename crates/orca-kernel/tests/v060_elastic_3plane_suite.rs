@@ -202,8 +202,12 @@ fn v060_gate_1_plane3_dispatch_spec_attenuates_cap_token_and_exports_wave_bundle
             "policy held_out_prefixes must propagate into attenuated pod CapToken"
         );
         let md = pod["pod_prompt_markdown"].as_str().unwrap_or("");
-        assert!(md.contains("orca-kernel slot provision"));
-        assert!(md.contains("orca-kernel barrier settle"));
+        assert!(md.contains("stage bind"));
+        assert!(md.contains("verify-worktree"));
+        assert!(md.contains("stage unbind"));
+        assert!(!md.contains("slot provision"));
+        assert!(!md.contains("mint-receipt"));
+        assert!(!md.contains("barrier settle"));
     }
 
     Ok(())

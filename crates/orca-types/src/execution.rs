@@ -213,13 +213,13 @@ pub struct ContractSchedulePlan {
     pub waves: Vec<WaveScheduleEntry>,
 }
 
-/// Ready-to-run `orca-kernel` lifecycle commands bound to a Plane-3 Ephemeral Pod.
+/// Ready-to-run `orca-kernel` lifecycle commands bound to a Plane-3 Ephemeral Worker worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PodCommandTemplates {
-    pub slot_provision: String,
+    pub stage_bind: String,
     pub radar_check: String,
-    pub mint_receipt: String,
-    pub barrier_settle: String,
+    pub verify_worktree: String,
+    pub stage_unbind: String,
 }
 
 /// Plane-3 Ephemeral CoW Pod Dispatch Specification (`Cap_pod ⊑ Cap_domain` + Push Capsule + Adaptive RTO).

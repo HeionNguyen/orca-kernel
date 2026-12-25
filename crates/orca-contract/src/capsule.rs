@@ -177,7 +177,7 @@ fn build_section_2_upstream_mli(
         units.push(SemanticUnit {
             lines: unit_lines,
             pull_handle: format!(
-                "- crate `{dep}` ({} pub signatures) — pull via `orca-kernel lens --mode skeleton --query crates/{dep}/src/lib.rs`",
+                "- crate `{dep}` ({} pub signatures) — pull via MCP `lens(mode=\"skeleton\", rel_path=\"crates/{dep}/src/lib.rs\")`",
                 sigs.len()
             ),
         });
@@ -198,7 +198,7 @@ fn build_section_3_skeleton_and_thin_slice(
     if max_lines <= 2 || max_tokens <= 40 {
         *elided += 1;
         out.push(format!(
-            "- [skeleton & thin slice deferred to Pull Lens — use `orca-kernel lens --mode skeleton` for `{}`]",
+            "- [skeleton & thin slice deferred to Pull Lens — use MCP `lens(mode=\"skeleton\", rel_path=\"...\")` for `{}`]",
             stage.crate_name
         ));
         return Ok(out);
@@ -237,7 +237,7 @@ fn build_section_3_skeleton_and_thin_slice(
         skel_units.push(SemanticUnit {
             lines: unit_lines,
             pull_handle: format!(
-                "- `{rel}` ({item_count} AST items) — pull via `orca-kernel lens --mode skeleton --query {rel}`"
+                "- `{rel}` ({item_count} AST items) — pull via MCP `lens(mode=\"skeleton\", rel_path=\"{rel}\")`"
             ),
         });
     }
@@ -293,7 +293,7 @@ fn build_section_3_skeleton_and_thin_slice(
                 slice_units.push(SemanticUnit {
                     lines: unit_lines,
                     pull_handle: format!(
-                        "- `{}` (`{}:L{}..L{}`, {} slice lines) — pull via `orca-kernel lens --mode thin_slice --query {}`",
+                        "- `{}` (`{}:L{}..L{}`, {} slice lines) — pull via MCP `lens(mode=\"thin_slice\", query=\"{}\")`",
                         ts.qualified_name,
                         ts.rel_path,
                         ts.start_line,
@@ -329,10 +329,12 @@ fn build_section_4_oracles_and_pull(stage: &StageContract) -> Vec<String> {
             ));
         }
     }
-    lines.push("- Pull on-demand via `orca-kernel lens` (MCP or CLI):".to_string());
-    lines.push("  - `lens --mode body --query Type::method` -> exact symbol body + line range".to_string());
-    lines.push("  - `lens --mode callers --query Sym --inline 3` -> callers + +-3L inline".to_string());
-    lines.push("  - `lens --mode thin_slice --query Sym --depth 2` -> expand producer slice".to_string());
+    lines.push("- Pull on-demand via Host MCP `lens` (preferred, `<1ms`; CLI `orca-kernel lens` fallback):".to_string());
+    lines.push("  - `lens(mode=\"skeleton\", rel_path=\"...\")` -> AST file outline before reading".to_string());
+    lines.push("  - `lens(mode=\"body\", query=\"Type::method\")` -> exact symbol body + line range".to_string());
+    lines.push("  - `lens(mode=\"callers\", query=\"Sym\", context_lines=3)` -> callers + +-3L inline".to_string());
+    lines.push("  - `lens(mode=\"range\", query=\"rel/path.rs:10-90\")` -> targeted line slice".to_string());
+    lines.push("  - `lens(mode=\"thin_slice\", query=\"Sym\", depth=2)` -> expand producer slice".to_string());
     lines
 }
 

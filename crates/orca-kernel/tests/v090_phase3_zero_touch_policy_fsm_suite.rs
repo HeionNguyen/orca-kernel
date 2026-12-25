@@ -187,13 +187,14 @@ fn phase3_zero_touch_run_start_auto_excludes_emits_headings_facts_and_blocks_boo
         .iter()
         .find(|d| d.rel_path == "AGENTS.md")
         .ok_or_else(|| OrcaError::Internal("missing AGENTS.md fact".to_string()))?;
+    assert_eq!(agents_doc.kind, "primary_normative");
     assert_eq!(
         agents_doc.headings,
         vec![
-            "# Project Constitution",
-            "## 1. Crate Boundaries",
-            "### 1.1 Shared Tier",
-            "## 2. Verification Rules",
+            "L1: # Project Constitution",
+            "L3: ## 1. Crate Boundaries",
+            "L4: ### 1.1 Shared Tier",
+            "L9: ## 2. Verification Rules",
         ]
     );
     let arch_doc = facts

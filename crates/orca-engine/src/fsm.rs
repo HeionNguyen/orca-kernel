@@ -169,25 +169,19 @@ pub fn compute_next_action(
                     "core",
                     vec![
                         format!(
-                            "# 1. @core: inspect `{facts_ref}` + raw_sources and author `.orca/spec.ir.toml` (include `[[conflicts]]` if raw docs disagree)"
+                            "# 1. @core: inspect `{facts_ref}` + `primary_normative`/`gate_script`/`ci_workflow` (pull targeted `reference_doc` ranges via MCP `lens(mode=\"range\")` using `L<n>:` headings; do NOT full-read all docs) and author `.orca/spec.ir.toml` (`orca-kernel schema spec-ir --example`)"
                         ),
-                        "# 2. @audit: cross-check `.orca/spec.ir.toml` completeness against raw normative docs (Clark-Wilson SoD)".to_string(),
+                        "# 2. @audit: independently cross-check `.orca/spec.ir.toml` completeness against `primary_normative` + `provenance` (Clark-Wilson SoD)".to_string(),
                         format!(
                             "orca-kernel policy compile --repo {repo_s} --dossier-out {dossier_rel}"
                         ),
                         format!(
-                            "orca-kernel --ledger {ledger_s} --run-id {run_id} adapter orca publish-gate --item <ITEM_ID> --dossier {dossier_rel} --question \"Approve & lock canonical policy for {project_name}?\""
-                        ),
-                        format!(
-                            "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --repo {repo_s} --state paused_for_human"
-                        ),
-                        format!("orca-kernel policy lock --repo {repo_s}"),
-                        format!(
-                            "orca-kernel --ledger {ledger_s} --run-id {run_id} run advance --repo {repo_s} --state bootstrapped"
+                            "orca-kernel --ledger {ledger_s} --run-id {run_id} run next --repo {repo_s}"
                         ),
                     ],
-                    "Canonical Spec IR authored (`@core`), completeness-audited (`@audit`), compiled with Q4=0/Q3=0 (`policy compile`), ratified by Owner (`needs-you`), locked (`policy lock`), and RunFsm advanced to `bootstrapped`."
-                        .to_string(),
+                    format!(
+                        "Canonical Spec IR authored (`@core`), completeness-audited (`@audit`), compiled with Q4=0/Q3=0 (`policy compile`), and `run next` invoked to hand off ratification & lock to `@{reliability}`."
+                    ),
                 )
             }
         }

@@ -175,10 +175,13 @@ fn ensure_scheduler_domain_tx(
     now_ms: i64,
 ) -> OrcaResult<(CapacityDomainState, AdaptiveRtoState)> {
     let default_max = hw_par.max(2);
+    // RFC 5681 Slow Start: begin at IW=2 instead of saturating host CPU cores on wave 0;
+    // AIMD CleanWave grows `current_cap` additively up to `max_cap`, while Quota429 halves it.
+    let initial_cwnd = 2u32.min(default_max);
     tx.execute(
         "INSERT OR IGNORE INTO capacity_domains(domain, max_cap, current_cap, in_flight, consecutive_ok, consecutive_429, cooldown_until_ms)
-         VALUES (?1, ?2, ?2, 0, 0, 0, 0)",
-        params![domain, i64::from(default_max)],
+         VALUES (?1, ?2, ?3, 0, 0, 0, 0)",
+        params![domain, i64::from(default_max), i64::from(initial_cwnd)],
     )
     .map_err(map_sql_err)?;
 

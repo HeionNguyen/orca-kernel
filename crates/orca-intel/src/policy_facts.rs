@@ -183,18 +183,26 @@ fn discover_normative_sources(repo: &Path) -> Vec<SpecDocumentFact> {
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
 
-    // Top-level constitutional docs.
-    for top_doc in ["AGENTS.md", "CLAUDE.md", "ARCHITECTURE.md", "README.md"] {
+    // Primary constitutional normative docs (small, high-signal, always inspected first).
+    for top_doc in ["AGENTS.md", "CLAUDE.md", "ARCHITECTURE.md"] {
         let p = repo.join(top_doc);
         if p.is_file()
             && seen.insert(top_doc.to_string())
-            && let Some(fact) = read_spec_fact(top_doc, &p, "normative_doc")
+            && let Some(fact) = read_spec_fact(top_doc, &p, "primary_normative")
         {
             found.push(fact);
         }
     }
 
-    // `docs/*.md` (1-level deterministic scan).
+    // Secondary reference docs (`README.md` + `docs/*.md`): inspect targeted sections via `L<n>:` headings + `lens(mode="range")`.
+    let readme = repo.join("README.md");
+    if readme.is_file()
+        && seen.insert("README.md".to_string())
+        && let Some(fact) = read_spec_fact("README.md", &readme, "reference_doc")
+    {
+        found.push(fact);
+    }
+
     let docs_dir = repo.join("docs");
     if docs_dir.is_dir()
         && let Ok(entries) = fs::read_dir(&docs_dir)
@@ -204,7 +212,7 @@ fn discover_normative_sources(repo: &Path) -> Vec<SpecDocumentFact> {
             if path.is_file() && path.extension().is_some_and(|e| e == "md") {
                 let rel = format!("docs/{}", entry.file_name().to_string_lossy());
                 if seen.insert(rel.clone())
-                    && let Some(fact) = read_spec_fact(&rel, &path, "normative_doc")
+                    && let Some(fact) = read_spec_fact(&rel, &path, "reference_doc")
                 {
                     found.push(fact);
                 }
@@ -257,7 +265,7 @@ fn discover_normative_sources(repo: &Path) -> Vec<SpecDocumentFact> {
 
 fn read_spec_fact(rel_path: &str, abs_path: &Path, kind: &str) -> Option<SpecDocumentFact> {
     let raw = fs::read_to_string(abs_path).ok()?;
-    let headings = if kind == "normative_doc" {
+    let headings = if matches!(kind, "primary_normative" | "reference_doc") {
         extract_markdown_headings(&raw, MAX_DOC_HEADINGS)
     } else {
         Vec::new()
@@ -274,7 +282,7 @@ fn read_spec_fact(rel_path: &str, abs_path: &Path, kind: &str) -> Option<SpecDoc
 fn extract_markdown_headings(markdown: &str, max_headings: usize) -> Vec<String> {
     let mut headings = Vec::new();
     let mut in_code_fence = false;
-    for line in markdown.lines() {
+    for (idx, line) in markdown.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_code_fence = !in_code_fence;
@@ -287,7 +295,7 @@ fn extract_markdown_headings(markdown: &str, max_headings: usize) -> Vec<String>
             || trimmed.starts_with("## ")
             || trimmed.starts_with("### ");
         if is_h1_to_h3 {
-            headings.push(trimmed.to_string());
+            headings.push(format!("L{}: {trimmed}", idx + 1));
             if headings.len() >= max_headings {
                 break;
             }

@@ -33,9 +33,9 @@ pub struct SpecDocumentFact {
     pub rel_path: String,
     pub sha256: String,
     pub line_count: usize,
-    /// Classification: `"normative_doc"`, `"gate_script"`, or `"ci_workflow"`.
+    /// Classification: `"primary_normative"`, `"reference_doc"`, `"gate_script"`, or `"ci_workflow"`.
     pub kind: String,
-    /// Top Markdown section headings (`#` / `##` / `###`, capped at 25) extracted for targeted reading.
+    /// Top Markdown section headings (`#` / `##` / `###`, capped at 25) prefixed with 1-based line numbers (`L<n>: ...`) for targeted `lens(mode="range")` reading.
     #[serde(default)]
     pub headings: Vec<String>,
 }

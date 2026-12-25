@@ -233,7 +233,10 @@ fn v070_p2_gate_1_extract_facts_and_strict_schema_v2() -> OrcaResult<()> {
     let docs = facts["normative_docs"]
         .as_array()
         .ok_or_else(|| OrcaError::Internal("expected normative_docs".to_string()))?;
-    assert!(docs.iter().any(|d| d["rel_path"] == "AGENTS.md" && d["kind"] == "normative_doc"));
+    assert!(
+        docs.iter()
+            .any(|d| d["rel_path"] == "AGENTS.md" && d["kind"] == "primary_normative")
+    );
     assert!(
         docs.iter()
             .any(|d| d["rel_path"] == "scripts/repo-gate.sh" && d["kind"] == "gate_script")

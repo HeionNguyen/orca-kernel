@@ -119,33 +119,36 @@ pub fn compile_pod_dispatch_spec(
     let state_dir = DEFAULT_STATE_DIR;
 
     let commands = PodCommandTemplates {
-        slot_provision: format!(
-            "orca-kernel slot provision --state-dir {state_dir} --slot-id {slot_id} --repo ."
+        stage_bind: format!(
+            "orca-kernel --ledger {state_dir}/kernel.sqlite --run-id {run_id} stage bind --repo . --worktree <worktree> --stage {} --pack {owner_role} --base-sha {} --write-footprint {wf_csv}",
+            stage.stage_id, contract.repo_base_commit
         ),
         radar_check: format!("orca-kernel radar --repo . --paths {wf_csv}"),
-        mint_receipt: format!(
-            "orca-kernel mint-receipt --contract {state_dir}/contract.ir.json --stage {} --materials-sha <base> --products-sha <head> --out {state_dir}/receipts.json",
-            stage.stage_id
+        verify_worktree: format!(
+            "orca-kernel --ledger {state_dir}/kernel.sqlite --run-id {run_id} verify-worktree --repo . --worktree <worktree> --stage {} --contract {state_dir}/contract.ir.json --base-sha {} --task-id {}",
+            stage.stage_id, contract.repo_base_commit, stage.stage_id
         ),
-        barrier_settle: format!(
-            "orca-kernel barrier settle --task-id {} --idempotency-key idem-{} --passed true",
-            stage.stage_id, stage.stage_id
+        stage_unbind: format!(
+            "orca-kernel --ledger {state_dir}/kernel.sqlite --run-id {run_id} stage unbind --worktree <worktree>"
         ),
     };
 
     let pod_prompt_markdown = format!(
-        "# Ephemeral Plane-3 Pod Dispatch — `{}`\n\
+        "# Ephemeral Plane-3 Worker Dispatch — `{}`\n\
          - **Owner Domain:** `{owner_role}` (tier `{tier_tag}`) | **Wave:** `{}` | **Execution Mode:** `{execution_mode:?}`\n\
          - **Adaptive RTO Timeout:** `{adaptive_timeout_secs}s` (RFC 6298 from domain `{}`) | **Slot:** `{slot_id}`\n\
          - **Attenuated OCap Token:** `{}` (parent `{}`)\n\
          - **Write Footprint (`W_i`):** `{}`\n\
          - **Denied Held-Out Prefixes:** `{}`\n\
          - **Capsule Budget:** `{}/{}` tokens (`{}` lines, `{}` folded semantic units)\n\n\
-         ## Lifecycle Commands\n\
-         1. Provision isolated CoW slot: `{}`\n\
-         2. Verify static radar: `{}`\n\
-         3. Mint cryptographic receipt: `{}`\n\
-         4. Settle wave barrier idempotently: `{}`\n\n\
+         ## Control Bot Lifecycle (Outside Worker)\n\
+         1. Bind signed stage lease (activates Worker MCP `edit_in_frame` + `lens`): `{}`\n\
+         2. TCB Airlock verify, mint receipt & settle barrier on `worker_done`: `{}`\n\
+         3. Release stage lease: `{}`\n\n\
+         ## Worker Execution Protocol (Inside Worktree)\n\
+         - Inspect interfaces/callers/ranges via Host MCP `lens` (`skeleton`, `symbol`, `body`, `callers`, `range`) instead of full-reading entire crates.\n\
+         - Apply surgical edits strictly inside `W_i` via Host MCP `edit_in_frame(rel_path, edits=[{{\"old_text\", \"new_text\"}}])` for `<5ms` CST syntax & radar feedback.\n\
+         - Local static check before `worker_done`: `{}`\n\n\
          ---\n\n\
          {}",
         stage.stage_id,
@@ -163,10 +166,10 @@ pub fn compile_pod_dispatch_spec(
         capsule.token_budget,
         capsule.total_lines,
         capsule.elided_semantic_units,
-        commands.slot_provision,
+        commands.stage_bind,
+        commands.verify_worktree,
+        commands.stage_unbind,
         commands.radar_check,
-        commands.mint_receipt,
-        commands.barrier_settle,
         capsule.markdown
     );
 

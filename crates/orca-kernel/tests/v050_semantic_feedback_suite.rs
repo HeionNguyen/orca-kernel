@@ -134,7 +134,7 @@ fn v050_gate_1_semantic_token_capsule_scales_with_model_window_and_folds_pull_ha
     assert!(
         cap_tight
             .markdown
-            .contains("pull via `orca-kernel lens --mode skeleton"),
+            .contains("pull via MCP `lens(mode=\"skeleton\""),
         "expected Pull Handle in tight capsule:\n{}",
         cap_tight.markdown
     );
