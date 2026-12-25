@@ -11,7 +11,7 @@ pub const WORKER_UNIVERSAL_SKILL_DIR_NAME: &str = "orca-kernel-worker";
 /// Embedded Ephemeral Worker workflow guide served via `orca-kernel skills get worker`.
 pub const WORKER_SKILL_MD: &str = r#"---
 name: orca-kernel-worker
-description: Ephemeral Worker workflow for orca-kernel inside a StablyAI Orca CoW Git Worktree — stage lease discovery, single Host MCP usage, write-frame discipline, and candidate verification handoff.
+description: Ephemeral Worker workflow for orca-kernel inside a StablyAI Orca CoW Git Worktree — stage lease discovery, Lens-First single Host MCP usage, surgical write-frame edits, and candidate verification handoff.
 ---
 
 # Ephemeral Worker Loop (`orca-kernel`)
@@ -19,10 +19,10 @@ description: Ephemeral Worker workflow for orca-kernel inside a StablyAI Orca Co
 You are an **Ephemeral Authoring Worker** running inside an isolated StablyAI Orca CoW Git Worktree linked to a Control Bot Item (`--item <n>`).
 
 ## Decision Loop & Postconditions
-1. **Context & Scope Grounding:** Read your task brief and projected Push Capsule once. Your assigned write frame `W_i` and stage identity are bound in `<worktree>/.orca/stage-lease.json` and automatically discovered by the single Host `orca-kernel` MCP server over `stdio`.
-2. **Semantic Inspection & Scoped Implementation:** Use the `orca-kernel` MCP `lens` tool (`symbol`, `body`, `range`, `callers`, `thin_slice`) to inspect interfaces and callers with minimal token overhead, and apply mutations strictly inside your assigned write frame `W_i` (prefer MCP `edit_in_frame` for instant `<5ms` CST feedback). Keep Git-native `held_out_prefixes` untouched.
+1. **Context & Scope Grounding:** Read your task brief and projected Push Capsule once. Your assigned write frame `W_i` and stage identity are bound in `<worktree>/.orca/stage-lease.json` and automatically discovered by the single Host `orca-kernel` MCP server over `stdio` (including automatic resolution of `main_repo/.orca/state/base.facts.db`).
+2. **Lens-First Inspection & Surgical Frame Edits:** Inspect symbols via Host MCP `lens` (`skeleton` → `symbol`/`body`/`callers`/`range`) instead of dumping full files. Apply mutations strictly inside your assigned write frame `W_i` using Host MCP `edit_in_frame(rel_path, edits=[{"old_text": "...", "new_text": "..."}])` for surgical edits with instant `<5ms` CST/Radar feedback (`content` full-file replacement is fallback-only). Keep Git-native `held_out_prefixes` untouched.
 3. **Local Static & Test Oracles:** Run `orca-kernel radar --repo . --paths <changed_files>` and your scoped `cargo check` / `cargo clippy` / `cargo test` commands inside the worktree until all checks pass with zero warnings and zero panic macros in production code.
-4. **Candidate Signal Handoff:** When ready, report completion via `orca orchestration send --type worker_done --outcome succeeded` with exact modified file paths and test results. Your `worker_done` signal is a **candidate** — the owning Control Bot triggers `orca-kernel` TCB verification to independently validate your diff, run sandboxed oracles, mint the TCB receipt, and settle the wave barrier.
+4. **Candidate Signal Handoff:** Commit your scoped changes in the worktree and report completion via `orca orchestration send --type worker_done --outcome succeeded` with exact modified file paths and test results. Your `worker_done` signal is a **candidate** — the owning Control Bot runs `orca-kernel verify-worktree` TCB verification to independently validate your diff, run sandboxed oracles, mint the TCB receipt, and settle the wave barrier.
 "#;
 
 /// Compact (~20-line) Universal Skill Hybrid Stub installed at `~/.agents/skills/orca-kernel-worker/SKILL.md`.
@@ -39,8 +39,8 @@ When executing a stage inside an `orca-kernel` managed repository or StablyAI Or
    ```bash
    orca-kernel skills get worker
    ```
-2. Use the Host `orca-kernel` MCP server (`lens`, `edit_in_frame`, `verify`, `checkpoint`) — it auto-discovers your worktree lease from `.orca/stage-lease.json` via `cwd`.
-3. Modify files strictly within your assigned write frame `W_i`, leave `held_out_prefixes` untouched, verify locally, and emit `worker_done` as a candidate signal for TCB verification.
+2. Use the Host `orca-kernel` MCP server Lens-First (`lens` with `skeleton` → `symbol`/`body`/`callers`/`range`; `edit_in_frame` with surgical `edits=[{"old_text","new_text"}]`; `verify`; `checkpoint`) — it auto-discovers your worktree lease from `.orca/stage-lease.json` via `cwd`.
+3. Modify files strictly within your assigned write frame `W_i`, leave `held_out_prefixes` untouched, verify locally, and emit `worker_done` as a candidate signal for TCB `verify-worktree`.
 "#;
 
 #[derive(Debug, Clone, Copy)]

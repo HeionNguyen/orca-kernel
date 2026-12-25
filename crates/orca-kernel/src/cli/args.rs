@@ -122,7 +122,7 @@ pub enum Commands {
     },
     /// Print Draft 2020-12 JSON Schema (and optional example) for canonical `orca-kernel` DTOs.
     Schema {
-        /// DTO schema kind: `contract`, `verdicts`, `findings`, `receipts`, `assurance-receipt`, `role`, `policy`, `delivery-evidence`, `facts`, `reconcile`, or `goal`.
+        /// DTO schema kind: `contract`, `verdicts`, `findings`, `receipts`, `assurance-receipt`, `role`, `policy`, `spec-ir`, `delivery-evidence`, `facts`, `reconcile`, or `goal`.
         kind: String,
         /// Include a copy-ready minimal JSON example alongside the schema.
         #[arg(long, default_value_t = false)]

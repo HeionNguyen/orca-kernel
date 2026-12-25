@@ -254,8 +254,47 @@ fn check_kernel_home(kernel_home: &Path, live_cmds: &BTreeSet<String>) -> Doctor
         }
     }
 
-    if problems.is_empty() {
-        DoctorCheckResult {
+    if !problems.is_empty() {
+        return DoctorCheckResult {
+            id: "kernel_home".to_string(),
+            title: "Kernel namespace (~/.orca/kernel)".to_string(),
+            status: DoctorCheckStatus::Fail,
+            detail: problems.join("; "),
+            remediation: Some("Run `./scripts/install-orca-kernel.sh`".to_string()),
+        };
+    }
+
+    let on_path = orca_substrate::find_executable_on_path("orca-kernel");
+    let is_default_home = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".orca").join("kernel"))
+        .is_some_and(|def| def == kernel_home);
+
+    match on_path {
+        Some(resolved) => DoctorCheckResult {
+            id: "kernel_home".to_string(),
+            title: "Kernel namespace (~/.orca/kernel)".to_string(),
+            status: DoctorCheckStatus::Pass,
+            detail: format!(
+                "binary (on PATH at {}) and 6 axiom-verified packs installed at {}",
+                resolved.display(),
+                kernel_home.display()
+            ),
+            remediation: None,
+        },
+        None if is_default_home => DoctorCheckResult {
+            id: "kernel_home".to_string(),
+            title: "Kernel namespace (~/.orca/kernel)".to_string(),
+            status: DoctorCheckStatus::Warn,
+            detail: format!(
+                "binary and 6 axiom-verified packs installed at {}, but `orca-kernel` is not on PATH (non-interactive worker shells may hit exit 127)",
+                kernel_home.display()
+            ),
+            remediation: Some(format!(
+                "Run `./scripts/install-orca-kernel.sh` or symlink `ln -sf {} ~/.cargo/bin/orca-kernel`",
+                bin_path.display()
+            )),
+        },
+        None => DoctorCheckResult {
             id: "kernel_home".to_string(),
             title: "Kernel namespace (~/.orca/kernel)".to_string(),
             status: DoctorCheckStatus::Pass,
@@ -264,15 +303,7 @@ fn check_kernel_home(kernel_home: &Path, live_cmds: &BTreeSet<String>) -> Doctor
                 kernel_home.display()
             ),
             remediation: None,
-        }
-    } else {
-        DoctorCheckResult {
-            id: "kernel_home".to_string(),
-            title: "Kernel namespace (~/.orca/kernel)".to_string(),
-            status: DoctorCheckStatus::Fail,
-            detail: problems.join("; "),
-            remediation: Some("Run `./scripts/install-orca-kernel.sh`".to_string()),
-        }
+        },
     }
 }
 

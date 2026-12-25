@@ -654,7 +654,7 @@ held_out_prefixes = ["held_out_tests"]
     assert_eq!(doc1["pass_count"], 6);
     assert_eq!(doc1["warn_count"], 0);
     assert_eq!(doc1["fail_count"], 0);
-    assert_eq!(doc1["kernel_version"], "0.9.0");
+    assert_eq!(doc1["kernel_version"], env!("CARGO_PKG_VERSION"));
 
     // 6. Simulate `git clean -fdx` wiping `.orca/` -> `policy restore` -> `policy check` & `doctor --strict` 6/6 PASS!
     fs::remove_dir_all(main_repo.join(".orca"))?;

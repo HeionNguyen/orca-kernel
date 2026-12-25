@@ -30,7 +30,25 @@ done
 "$INSTALL_BIN_DIR/orca-kernel" validate-packs --dir "$INSTALL_PACKS_DIR" >/dev/null
 "$INSTALL_BIN_DIR/orca-kernel" skills install-worker-stub >/dev/null
 
+# Ensure `orca-kernel` is on default non-interactive PATH (e.g. StablyAI Orca worker shells).
+# Prefer `$HOME/.cargo/bin` (guaranteed present on Rust hosts), falling back to `$HOME/.local/bin`.
+SYMLINK_PATH=""
+if [ "${ORCA_KERNEL_NO_PATH_LINK:-0}" != "1" ]; then
+  if [ -d "$HOME/.cargo/bin" ] && [ -w "$HOME/.cargo/bin" ]; then
+    SYMLINK_PATH="$HOME/.cargo/bin/orca-kernel"
+  else
+    mkdir -p "$HOME/.local/bin"
+    SYMLINK_PATH="$HOME/.local/bin/orca-kernel"
+  fi
+  if [ "$SYMLINK_PATH" != "$INSTALL_BIN_DIR/orca-kernel" ]; then
+    ln -sf "$INSTALL_BIN_DIR/orca-kernel" "$SYMLINK_PATH"
+  fi
+fi
+
 echo "[orca-kernel] Installed binary:       $INSTALL_BIN_DIR/orca-kernel"
+if [ -n "$SYMLINK_PATH" ]; then
+  echo "[orca-kernel] PATH symlink:           $SYMLINK_PATH -> $INSTALL_BIN_DIR/orca-kernel"
+fi
 echo "[orca-kernel] Installed packs:        $INSTALL_PACKS_DIR/ (${installed_packs[*]})"
 echo "[orca-kernel] Installed worker skill: $HOME/.agents/skills/orca-kernel-worker/SKILL.md"
 "$INSTALL_BIN_DIR/orca-kernel" --version

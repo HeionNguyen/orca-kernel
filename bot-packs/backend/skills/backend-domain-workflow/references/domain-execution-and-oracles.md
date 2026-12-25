@@ -1,6 +1,7 @@
 # Domain Execution & Oracles Reference (`@backend`)
 
-## 1. Targeted Semantic Drill-Down (`lens`)
+## 1. Targeted Semantic Drill-Down (Host MCP `lens` First)
+Prefer Host MCP `lens(repo="<repo>", mode="skeleton"|"body"|"callers"|"thin_slice"|"range")` (CLI fallback when needed):
 ```bash
 orca-kernel lens --repo . --db .orca/state/base.facts.db --mode body --query <Type::method>
 orca-kernel lens --repo . --db .orca/state/base.facts.db --mode callers --query <symbol>
@@ -15,19 +16,17 @@ orca-kernel radar --repo . --paths <file1,file2,...>
 orca-kernel tier-c --repo . --crate-name <crate> --crate-root-rel crates/<crate> --tool kani --p0-kernel
 ```
 
-## 3. Isolated CoW Slot Execution, Pod Dispatch & Stage Provenance
+## 3. Ephemeral Worker Stage Lease & TCB Airlock Verification
 ```bash
-# Optional attenuated Plane-3 Ephemeral Pod briefs for sub-stages within your domain frame
-orca-kernel dispatch-spec \
-  --repo . --db .orca/state/base.facts.db \
-  --contract .orca/state/contract.ir.json --wave <w> \
-  --domain llm-default --out-dir .orca/state/dispatch-w<w>
+# 1. Spawn worktree worker skipping JS setup hooks, then bind signed stage lease (activates Worker MCP)
+orca orchestration worker-start --item <n> --worktree new-child --setup skip
+orca-kernel --ledger .orca/state/kernel.sqlite --run-id <run-id> stage bind \
+  --repo . --worktree <worktree> --stage <stage-id> --pack backend \
+  --base-sha <base-sha> --write-footprint <crate_dir>
 
-orca-kernel slot provision --state-dir .orca/state --slot-id <slot> --repo .
-orca-kernel slot exec --state-dir .orca/state --slot-id <slot> \
-  --write-footprint <crate_dir> -- cargo test -p <crate>
-orca-kernel mint-receipt \
-  --contract .orca/state/contract.ir.json --stage <stage-id> \
-  --materials-sha <base> --products-sha <head> --out .orca/state/receipts.json
-orca-kernel record-event --kind task_passed --task-id <stage-id> --wave <w> --role backend
+# 2. On `worker_done`: TCB Airlock verifies diff/oracles, mints receipt & settles barrier; then unbind
+orca-kernel --ledger .orca/state/kernel.sqlite --run-id <run-id> verify-worktree \
+  --repo . --worktree <worktree> --stage <stage-id> \
+  --contract .orca/state/contract.ir.json --base-sha <base-sha> --task-id <stage-id>
+orca-kernel --ledger .orca/state/kernel.sqlite --run-id <run-id> stage unbind --worktree <worktree>
 ```

@@ -93,7 +93,12 @@ pub fn handle_project_capsule(
     let (pol, _pol_src) = WorkspacePolicy::load_for_repo(&args.repo, explicit_policy)?;
     let parsed: ContractIR = serde_json::from_str(&fs::read_to_string(&args.contract)?)?;
     let dag = WorkspaceDag::load_from_cargo_metadata(&args.repo)?;
-    let store = StackedFactStore::open_base(&args.repo, &args.db)?;
+    let resolved_db = if args.db == Path::new(orca_types::DEFAULT_FACTS_DB_PATH) {
+        orca_types::resolve_main_repo_root(&args.repo).join(&args.db)
+    } else {
+        args.db.clone()
+    };
+    let store = StackedFactStore::open_base(&args.repo, &resolved_db)?;
     let capsule = project_push_capsule(
         &parsed,
         &args.stage,
@@ -169,13 +174,19 @@ pub fn handle_dispatch_spec(
                 .to_string(),
         ));
     }
-    let ledger_path = ledger.unwrap_or_else(|| PathBuf::from(DEFAULT_LEDGER_PATH));
+    let main_repo = orca_types::resolve_main_repo_root(&args.repo);
+    let ledger_path = ledger.unwrap_or_else(|| main_repo.join(DEFAULT_LEDGER_PATH));
+    let resolved_db = if args.db == Path::new(orca_types::DEFAULT_FACTS_DB_PATH) {
+        main_repo.join(&args.db)
+    } else {
+        args.db.clone()
+    };
     let eff_run_id = run_id.unwrap_or_else(|| DEFAULT_RUN_ID.to_string());
     let (policy, _) = WorkspacePolicy::load_for_repo(&args.repo, explicit_policy)?;
 
     let contract: ContractIR = serde_json::from_str(&fs::read_to_string(&args.contract)?)?;
     let dag = WorkspaceDag::load_from_cargo_metadata(&args.repo)?;
-    let store = StackedFactStore::open_base(&args.repo, &args.db)?;
+    let store = StackedFactStore::open_base(&args.repo, &resolved_db)?;
     let engine = KernelEngine::open(&ledger_path)?;
     let snap = engine.get_scheduler_domain_state(&args.domain, &policy.budgets)?;
     let plan = plan_contract_schedule(&contract, &snap, &policy.budgets, None);

@@ -2,6 +2,30 @@
 
 All notable changes to `orca-kernel` are documented in this file.
 
+## [0.10.0] — Root-Cause Runtime Hardening & Live MCP/Airlock Activation
+
+### Phase 1 — Airlock Sandbox Hermeticity & Zero-False-Positive Static Radar
+- Hardened `HermeticBuildEnv::for_slot` (`orca-substrate`) to disable `sccache` and explicitly override `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` to empty values when `offline == true`, eliminating macOS Seatbelt / Linux sandbox `sccache` daemon socket panics even when host `CARGO_HOME/config.toml` sets `[build] rustc-wrapper = "sccache"`.
+- Replaced blanket `is_rt_file` + substring `.contains("lock")` matching in `orca-verify/src/radar.rs` with lexically sound `receiver_has_claim_token` token boundary detection (zero false positives on real-time monotonic `Atomic*` `fetch_add` counters and `clock.*` receivers while keeping 100% P0 precision on blocking lock/mutex claims).
+- Deduplicated `crates` + `crate_patterns` when rendering `SPEC-CANONICAL.md` in `orca-verify/src/policy_compiler.rs`, and extended `CanonicalSpecIR::example()` with a `scope = "wave"` `cargo-clippy-workspace` gate alongside `scope = "stage"` `repo-gate`.
+
+### Phase 2 — Live Host MCP Activation (`cwd` Worktree Resolution, Cross-Repo Lens & Surgical `edit_in_frame`)
+- Resolved `base.facts.db` via `resolve_main_repo_root` inside linked Git worktrees (`orca-kernel/src/mcp_autodiscover.rs`) with `facts_db_stamp` lazy reload so MCP `lens` always sees the main repo's indexed symbol graph from any worktree.
+- Added cross-repo `lens(repo = ...)` support gated strictly to `ControlBot` contexts (`allow_cross_repo_lens = true`, forbidden for confined `WorkerLease` workers), enforcing the target repo's `held_out_prefixes` and resolving its `base.facts.db`, and stripped repo-unbound `Verify` from `ControlBot` tool surfaces.
+- Upgraded `edit_in_frame` with surgical `edits = [{ old_text, new_text }]` replacement (fail-closed on 0 or >1 matches, preserving instant `<5ms` CST/Radar feedback while retaining full-file `content` as fallback).
+
+### Phase 3 — Context Economy, RFC 5681 Slow-Start AIMD & Deterministic SoD (`RunFsm` + Capsules)
+- Classified Markdown docs in `policy-facts.json` into `primary_normative` vs `reference_doc` and prefixed extracted headings with 1-based line numbers (`L<n>:`), allowing `@core` to synthesize `.orca/spec.ir.toml` from normative sources without ingesting bulk reference prose.
+- Switched initial AIMD concurrency window (`scheduler_store.rs`) to RFC 5681 Slow Start (`initial_cwnd = 2.min(default_max)`), ramping up cleanly on clean waves instead of saturating LLM quotas on cold start.
+- Hardened Mealy `RunFsm::PolicySyncing` (`!ready_for_gate`) to terminate at `policy compile` + `run next`, enforcing strict Clark-Wilson separation of duty by handing `publish-gate` + `policy lock` deterministically to `target_role = "ops"`.
+- Purged obsolete `v0.7.0` commands (`slot_provision`, `mint_receipt`, `barrier_settle`) from `DispatchSpec` and `PushCapsule`, emitting native `stage_bind` / `verify_worktree` / `stage_unbind` and MCP-first `lens(...)` Pull Handles.
+
+### Phase 4 — Zero-Friction `PATH` Exposure, `doctor` Parity, 6-Bot Pack Synchronization & Release `0.10.0`
+- Updated `scripts/install-orca-kernel.sh` to create a single standard `PATH` symlink (`~/.cargo/bin/orca-kernel`, falling back to `~/.local/bin/orca-kernel`; opt-out via `ORCA_KERNEL_NO_PATH_LINK=1`) without mutating shell RC files, and extended CI installer smoke tests to verify bare `orca-kernel --version` and `orca-kernel skills get worker` directly on `PATH`.
+- Added `orca-kernel` `PATH` resolution verification inside `orca-kernel doctor`'s `kernel_home` check and documented `spec-ir` in `orca-kernel schema --help`.
+- Synchronized all 6 Control Bot Packs (`@lead`, `@core`, `@backend`, `@frontend`, `@audit`, `@ops`) and the embedded Ephemeral Worker Skill (`skills.rs`) to remove every obsolete `v0.7.0` command (`slot provision|exec|commit`, manual `mint-receipt`) and standardize `stage bind`/`stage unbind`/`verify-worktree`, `--setup skip`, Lens-First MCP inspection, surgical `edit_in_frame`, Primary-Normative-First policy synthesis, and deterministic `@ops` handoff.
+- Added end-to-end `v0.10.0` runtime hardening verification suite (`v010_runtime_hardening_suite.rs`) and bumped workspace version to `0.10.0`.
+
 ## [0.9.0] — Canonical Spec IR → TCB Deterministic Policy Compiler & Zero-Touch Auto Policy Triangulation
 
 ### Phase 1 — Out-of-Band `in_repo` `.orca/`, Worktree Resolution, `.git/info/exclude` & Shadow Backup
